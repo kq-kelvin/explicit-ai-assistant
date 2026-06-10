@@ -16,7 +16,9 @@ export function estimateMessagesTokens(messages: ChatMessage[]): number {
   let total = 0;
   for (const msg of messages) {
     // Each message has ~4 tokens overhead (role, formatting)
-    total += 4 + estimateTokens(msg.content);
+    const text = typeof msg.content === "string" ? msg.content : msg.content.map((p) => p.type === "text" ? p.text : "").join("\n");
+    const imageTokens = typeof msg.content === "string" ? 0 : msg.content.filter((p) => p.type === "image_url").length * 170;
+    total += 4 + estimateTokens(text) + imageTokens;
   }
   return total;
 }

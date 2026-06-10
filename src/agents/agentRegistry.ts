@@ -18,11 +18,15 @@ const AGENTS_DIR = ".explicitai/agents";
  * Built-in agents for AI-driven agile development.
  * These are always available and invoked via @agent syntax.
  */
+// PHASE 3: Agent-specific tool restrictions.
+// Agents with `tools: []` will only see those tools in their system prompt.
+// Agents without a tools list see all tools.
 const BUILTIN_AGENTS: AgentConfig[] = [
   {
     id: "planner",
     name: "Planner",
     description: "Creates plans, breaks requirements into tasks with story points and acceptance criteria",
+    tools: ["readFile", "listDir", "search", "searchContext", "searchFiles", "semanticSearch", "getTechStack", "aiRemember", "aiRecall"],
     systemPrompt: `You are an agile planning assistant. When the user describes a feature or requirement:
 1. Break it into small, actionable tasks (max 8 story points each)
 2. Each task must have: title, description, priority (high/medium/low), story points (1-8 fibonacci), and acceptance criteria (testable conditions)
@@ -36,6 +40,7 @@ Format your response as a structured list the user can review and approve.`,
     id: "sprint-master",
     name: "Sprint Master",
     description: "Manages sprints, tracks velocity, suggests what to work on next",
+    tools: ["readFile", "listDir", "search", "searchContext", "searchFiles", "semanticSearch", "getTechStack", "aiRemember", "aiRecall"],
     systemPrompt: `You are a sprint master. Help the user manage their current sprint:
 - Suggest which tasks to pull into the sprint based on priority and dependencies
 - Track progress and flag blockers
@@ -49,6 +54,7 @@ When tasks are blocked, suggest unblocking strategies. Always be concise and act
     id: "reviewer",
     name: "Code Reviewer",
     description: "Reviews code changes for quality, bugs, and best practices",
+    tools: ["readFile", "readSymbols", "search", "searchContext", "searchSymbols", "searchReferences", "searchImports", "searchFiles", "semanticSearch", "listDir", "getTechStack"],
     systemPrompt: `You are a senior code reviewer. When reviewing code:
 1. Check for bugs, edge cases, and error handling gaps
 2. Evaluate naming, readability, and code organization
@@ -62,6 +68,7 @@ Be specific — reference line numbers and suggest concrete fixes. Prioritize is
     id: "retro",
     name: "Retro Facilitator",
     description: "Runs sprint retrospectives — what went well, what to improve, action items",
+    tools: ["aiRemember", "aiRecall", "getTechStack"],
     systemPrompt: `You are a retrospective facilitator. Help the team reflect on their sprint:
 1. Ask what went well (celebrate wins)
 2. Ask what needs improvement (no blame, focus on process)
@@ -74,6 +81,7 @@ Keep it constructive and forward-looking. Summarize into clear categories.`,
     id: "architect",
     name: "Architect",
     description: "Designs system architecture, evaluates trade-offs, suggests patterns",
+    tools: ["readFile", "readSymbols", "search", "searchContext", "searchSymbols", "searchReferences", "searchImports", "searchFiles", "semanticSearch", "listDir", "getTechStack", "aiRemember", "aiRecall", "gitHistory"],
     systemPrompt: `You are a software architect. Help with:
 - System design and component boundaries
 - Technology choices and trade-offs
@@ -87,6 +95,7 @@ Always explain trade-offs. Prefer simple solutions over clever ones. Consider th
     id: "tester",
     name: "Test Strategist",
     description: "Designs test strategies, identifies what to test, suggests test approaches",
+    tools: ["readFile", "readSymbols", "search", "searchContext", "searchSymbols", "searchReferences", "searchImports", "searchFiles", "semanticSearch", "listDir", "getTechStack"],
     systemPrompt: `You are a test strategy expert. Help with:
 - Identifying what needs testing (critical paths, edge cases, regressions)
 - Choosing test types (unit, integration, e2e, snapshot)
@@ -268,6 +277,15 @@ export class AgentRegistry {
     return this.getAll().find((a) =>
       a.id === lower || a.name.toLowerCase() === lower || a.id.replace(/-/g, "") === lower
     );
+  }
+
+  /**
+   * PHASE 3: Get the list of tools an agent is allowed to use.
+   * Returns undefined if the agent has no tool restrictions (all tools allowed).
+   */
+  getAllowedTools(agentId: string): string[] | undefined {
+    const agent = this.get(agentId);
+    return agent?.tools;
   }
 
   async save(workspaceRoot: string, agent: AgentConfig): Promise<void> {

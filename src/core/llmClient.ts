@@ -2,9 +2,23 @@ import { getConfig } from "./config";
 import { isLikelyEnglish, shouldEnforceEnglish } from "./languageGuard";
 import { ENGLISH_RETRY_INSTRUCTION } from "./promptGuard";
 
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: "auto" | "low" | "high" } };
+
+export function getContentText(content: string | ChatContentPart[]): string {
+  if (typeof content === "string") return content;
+  return content.map((p) => (p.type === "text" ? p.text : "[Image]")).join("\n");
+}
+
+export function getContentLength(content: string | ChatContentPart[]): number {
+  if (typeof content === "string") return content.length;
+  return content.reduce((sum, p) => sum + (p.type === "text" ? p.text.length : 1000), 0);
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
-  content: string;
+  content: string | ChatContentPart[];
 }
 
 export interface StreamCallbacks {
@@ -90,7 +104,7 @@ export class LLMClient {
     // Adaptive timeout: estimate based on token count
     // Local models: ~32 tok/sec prompt eval + ~7 tok/sec generation
     // Add generous buffer for slow hardware
-    const inputChars = options.messages.reduce((sum, m) => sum + m.content.length, 0);
+    const inputChars = options.messages.reduce((sum, m) => sum + getContentLength(m.content), 0);
     const estimatedInputTokens = Math.ceil(inputChars / 3.5);
     const estimatedPromptTime = (estimatedInputTokens / 20) * 1000; // assume 20 tok/sec (conservative)
     const estimatedGenTime = ((cfg.maxTokens || 4096) / 5) * 1000; // assume 5 tok/sec generation

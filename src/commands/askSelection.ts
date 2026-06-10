@@ -29,7 +29,7 @@ export async function askSelection(): Promise<void> {
     { location: vscode.ProgressLocation.Notification, title: "Explicit AI" },
     async () => {
       try {
-        const built = ContextBuilder.build({
+        const built = await ContextBuilder.build({
           userPrompt: prompt,
           pastedContext: text
         });

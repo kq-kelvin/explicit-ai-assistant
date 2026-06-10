@@ -44,7 +44,7 @@ Be specific about file paths and function names in your answer.`;
   }
 
   if (ChatHost.current) {
-    void ChatHost.current.session.send(prompt, context, true);
+    void ChatHost.current.session.send(prompt, context, undefined, true);
   }
 }
 

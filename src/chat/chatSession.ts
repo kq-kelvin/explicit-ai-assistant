@@ -1,8 +1,9 @@
 import * as vscode from "vscode";
+import * as path from "path";
 import { ContextBuilder } from "../core/contextBuilder";
 import { AttachedFile, pickFiles, readFileFromPath, resolveAtMentions } from "../core/fileAttachments";
 import { getConfig, getModelForCategory, ModelCategory } from "../core/config";
-import { LLMClient, ChatMessage } from "../core/llmClient";
+import { LLMClient, ChatMessage, ChatContentPart, getContentText } from "../core/llmClient";
 import { fetchAvailableModels, ModelInfo } from "../core/modelRegistry";
 import { executeMcpTool, isToolEnabled } from "../mcp/mcpExecutor";
 import { McpToolId, McpToolRequest } from "../mcp/types";
@@ -10,7 +11,9 @@ import { truncateConversation, getTokenStats, estimateMessagesTokens } from "../
 import { compactConversation, needsCompacting } from "../core/compactor";
 import { agentRegistry } from "../agents/agentRegistry";
 import { fileTracker } from "../core/fileTracker";
-import { executeBuiltinTool, ToolCall, BUILTIN_TOOLS } from "../tools/builtinTools";
+import { executeBuiltinTool, ToolCall, ToolResult, BUILTIN_TOOLS } from "../tools/builtinTools";
+
+export type WorkflowMode = "chat" | "plan" | "agent";
 
 export interface ChatMessageRecord {
   id: string;
@@ -35,7 +38,14 @@ export class ChatSession {
   private llm = new LLMClient();
   private generating = false;
   private agentSystemPrompt: string | null = null;
+  private activeAgentId: string | null = null;
   private chainDepth = 0;
+  private lastPrompt = "";
+  private composerMode = false;
+  private mode: WorkflowMode = "agent";
+
+  /** Composer plan: queued tool calls for batch approval */
+  private composerPlan: ToolCall[] = [];
 
   /** Called after each successful AI response — used for auto-saving threads */
   onResponseComplete: (() => void) | null = null;
@@ -98,6 +108,14 @@ export class ChatSession {
       selectedModel: this.getSelectedModel(),
       models: this.models
     });
+  }
+
+  setMode(mode: WorkflowMode): void {
+    this.mode = mode;
+  }
+
+  getMode(): WorkflowMode {
+    return this.mode;
   }
 
   async attachSelection(): Promise<void> {
@@ -173,10 +191,11 @@ export class ChatSession {
     this.postState();
   }
 
-  async send(prompt: string, pastedContext: string, _skipPreview?: boolean): Promise<void> {
+  async send(prompt: string, pastedContext: string, images?: string[], _skipPreview?: boolean): Promise<void> {
     if (this.generating || !prompt.trim()) {
       return;
     }
+    this.lastPrompt = prompt;
 
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
@@ -215,6 +234,28 @@ export class ChatSession {
         }
       }
     }
+    if (hashFiles.length > 0) {
+      // Auto-attach active file and selection when file references are used
+      const editor = vscode.window.activeTextEditor;
+      if (editor) {
+        const alreadyAttached = hashFiles.some((f) => f.fsPath === editor.document.uri.fsPath);
+        if (!alreadyAttached) {
+          try {
+            hashFiles.push(await readFileFromPath(editor.document.uri.fsPath));
+          } catch { /* skip */ }
+        }
+        if (!editor.selection.isEmpty) {
+          const selectedText = editor.document.getText(editor.selection);
+          const name = `${vscode.workspace.asRelativePath(editor.document.uri)} (selection)`;
+          hashFiles.push({
+            id: `sel_${Date.now()}`,
+            name,
+            fsPath: editor.document.uri.fsPath,
+            content: selectedText
+          });
+        }
+      }
+    }
 
     // --- Resolve @file mentions (existing behavior) ---
     const { files: atFiles } = await resolveAtMentions(prompt, root);
@@ -249,6 +290,151 @@ export class ChatSession {
       effectivePrompt = effectivePrompt.replace(/@workspace/g, "").trim();
     }
 
+    // --- Parse @errors mention (include current file diagnostics) ---
+    if (prompt.includes("@errors")) {
+      const editor = vscode.window.activeTextEditor;
+      if (editor) {
+        const diagnostics = vscode.languages.getDiagnostics(editor.document.uri);
+        if (diagnostics.length > 0) {
+          const fileName = vscode.workspace.asRelativePath(editor.document.uri);
+          const diagText = diagnostics.slice(0, 10).map((d) => {
+            const line = d.range.start.line + 1;
+            const sev = d.severity === vscode.DiagnosticSeverity.Error ? "ERROR" : d.severity === vscode.DiagnosticSeverity.Warning ? "WARN" : "INFO";
+            return `  ${sev} L${line}: ${d.message}`;
+          }).join("\n");
+          extraContext += (extraContext ? "\n\n" : "") + `=== Diagnostics in ${fileName} (${diagnostics.length} issues) ===\n${diagText}`;
+        }
+      }
+      effectivePrompt = effectivePrompt.replace(/@errors/g, "").trim();
+    }
+
+    // --- Proactive context gathering: auto-fetch diagnostics when user mentions errors ---
+    if (getConfig().proactiveScanning && !prompt.includes("@errors") && !prompt.includes("@git")) {
+      const errorKeywords = /\b(errors?|problem|fail|broken|wrong|bug|crash|not working|doesn'?t work|issue|diagnostic)\b/i;
+      if (errorKeywords.test(prompt)) {
+        const editor = vscode.window.activeTextEditor;
+        if (editor) {
+          const diagnostics = vscode.languages.getDiagnostics(editor.document.uri);
+          if (diagnostics.length > 0) {
+            const fileName = vscode.workspace.asRelativePath(editor.document.uri);
+            const diagText = diagnostics.slice(0, 15).map((d) => {
+              const line = d.range.start.line + 1;
+              const sev = d.severity === vscode.DiagnosticSeverity.Error ? "ERROR" : d.severity === vscode.DiagnosticSeverity.Warning ? "WARN" : "INFO";
+              return `  ${sev} L${line}: ${d.message}`;
+            }).join("\n");
+            extraContext += (extraContext ? "\n\n" : "") + `=== Diagnostics in ${fileName} (${diagnostics.length} issues, auto-fetched) ===\n${diagText}`;
+          }
+        }
+      }
+    }
+
+    // --- Parse @git mention (include uncommitted changes) ---
+    if (prompt.includes("@git")) {
+      try {
+        const { getGitDiff } = await import("../core/gitContext");
+        const diff = await getGitDiff();
+        if (diff) {
+          const truncatedDiff = diff.length > 2000 ? diff.substring(0, 2000) + "\n... (diff truncated)" : diff;
+          extraContext += (extraContext ? "\n\n" : "") + "=== Uncommitted changes (git diff) ===\n" + truncatedDiff;
+        }
+      } catch { /* no git */ }
+      effectivePrompt = effectivePrompt.replace(/@git/g, "").trim();
+    }
+
+    // --- Parse @selection mention (include current editor selection) ---
+    if (prompt.includes("@selection")) {
+      const editor = vscode.window.activeTextEditor;
+      if (editor && !editor.selection.isEmpty) {
+        const selectedText = editor.document.getText(editor.selection);
+        const fileName = vscode.workspace.asRelativePath(editor.document.uri);
+        const startLine = editor.selection.start.line + 1;
+        extraContext += (extraContext ? "\n\n" : "") + `=== Selected code (${fileName}:${startLine}) ===\n\`\`\`${editor.document.languageId}\n${selectedText}\n\`\`\``;
+      }
+      effectivePrompt = effectivePrompt.replace(/@selection/g, "").trim();
+    }
+
+    // --- Parse @codebase mention (semantic codebase search) ---
+    if (effectivePrompt.includes("@codebase")) {
+      try {
+        const { searchCodebase, getIndexStats } = await import("../core/codebaseIndex");
+        const stats = getIndexStats();
+        let query = effectivePrompt.replace(/@codebase/g, "").trim();
+        if (!query || query.length < 3) query = stats.chunkCount > 0 ? "*" : effectivePrompt;
+        const results = await searchCodebase(query, 8);
+        if (results.length > 0) {
+          const contextParts = results.map((r) =>
+            `=== ${r.relativePath}:${r.startLine} (relevance: ${(r.score * 100).toFixed(0)}%) ===\n${r.content}`
+          );
+          extraContext += (extraContext ? "\n\n" : "") + `=== Codebase search results (${results.length} matches) ===\n${contextParts.join("\n\n")}`;
+        }
+      } catch { /* codebase search not available */ }
+      effectivePrompt = effectivePrompt.replace(/@codebase/g, "").trim();
+    }
+
+    // --- Parse @skill mention (load skill instructions) ---
+    const skillPattern = /@skill\s+(\S+)/g;
+    let skillMatch: RegExpExecArray | null;
+    let skillContext = "";
+    while ((skillMatch = skillPattern.exec(effectivePrompt)) !== null) {
+      const skillId = skillMatch[1].toLowerCase();
+      try {
+        const { getSkill, loadSkillInstructions } = await import("../core/skills");
+        const skill = await getSkill(skillId);
+        if (skill) {
+          skillContext += (skillContext ? "\n\n" : "") + `═══ SKILL: ${skill.name} ═══\n${skill.instructions}`;
+        }
+      } catch { /* skill not available */ }
+      effectivePrompt = effectivePrompt.replace(skillMatch[0], "").trim();
+    }
+    if (skillContext) {
+      extraContext += (extraContext ? "\n\n" : "") + skillContext;
+    }
+
+    // --- Parse @skills mention (list available skills) ---
+    if (effectivePrompt.includes("@skills")) {
+      try {
+        const { listSkills } = await import("../core/skills");
+        const skills = await listSkills();
+        if (skills.length > 0) {
+          const skillList = skills.map((s) => `  • @skill ${s.id} — ${s.description}`).join("\n");
+          extraContext += (extraContext ? "\n\n" : "") + `=== Available skills ===\n${skillList}\n\nUse @skill <name> to load a skill's instructions.`;
+        }
+      } catch { /* skills not available */ }
+      effectivePrompt = effectivePrompt.replace(/@skills/g, "").trim();
+    }
+
+    // --- Parse @composer mention (plan-then-execute mode) ---
+    // Also auto-enable composer in plan mode
+    if (effectivePrompt.includes("@composer") || this.mode === "plan") {
+      this.composerMode = true;
+      this.composerPlan = [];
+      effectivePrompt = effectivePrompt.replace(/@composer/g, "").trim();
+      // Inject composer system prompt
+      const composerPrompt = `You are in COMPOSER MODE. Follow these steps:
+
+1. EXPLORE: First read all relevant files to understand the codebase.
+2. PLAN: After exploring, output a clear plan listing every file you'll change and what you'll do.
+3. EXECUTE: Use tool calls (writeFile, editFile, insertAt) to make ALL changes.
+
+COMPOSER RULES:
+- Plan first, then execute. Show the plan clearly before making any changes.
+- Read files before editing them.
+- Output the plan as a bullet list in your response, then use tools to apply.
+- After all tools execute, summarize what changed.`;
+      inlineAgentPrompt = (inlineAgentPrompt ? inlineAgentPrompt + "\n\n" : "") + composerPrompt;
+    } else {
+      this.composerMode = false;
+    }
+
+    // Record active agent for tool restriction enforcement
+    if (inlineAgentPrompt) {
+      this.activeAgentId = agentMention ? agentMention[1] : null;
+    } else if (this.agentSystemPrompt) {
+      // Agent was set via UI, keep existing activeAgentId
+    } else {
+      this.activeAgentId = null;
+    }
+
     const built = await ContextBuilder.buildAsync({
       userPrompt: effectivePrompt,
       pastedContext: extraContext,
@@ -256,6 +442,19 @@ export class ChatSession {
       mcpOutputs: this.mcpOutputs,
       agentPrompt: inlineAgentPrompt ?? this.agentSystemPrompt
     });
+
+    // Inject images as multi-part content into the last user message
+    if (images && images.length > 0 && getConfig().allowImages) {
+      const userMsg = built.messages[built.messages.length - 1];
+      if (userMsg.role === "user") {
+        const text = typeof userMsg.content === "string" ? userMsg.content : getContentText(userMsg.content);
+        const parts: ChatContentPart[] = [
+          { type: "text", text },
+          ...images.map((img) => ({ type: "image_url" as const, image_url: { url: img, detail: "auto" as const } }))
+        ];
+        userMsg.content = parts;
+      }
+    }
 
     // Always send directly — no payload preview
     await this.executeGeneration(prompt, built.messages, allFiles);
@@ -265,7 +464,7 @@ export class ChatSession {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const { files: atFiles } = await resolveAtMentions(prompt, root);
     const allFiles = [...this.attachedFiles, ...atFiles];
-    const built = ContextBuilder.build({
+    const built = await ContextBuilder.build({
       userPrompt: prompt,
       pastedContext,
       files: allFiles,
@@ -288,6 +487,17 @@ export class ChatSession {
     }
     this.bridge.post({ type: "regenerateStart" });
     await this.runCompletion();
+  }
+
+  /** Retry the last prompt (useful after timeout/error) */
+  async retry(): Promise<void> {
+    if (this.lastPrompt && !this.generating) {
+      await this.send(this.lastPrompt, "");
+    }
+  }
+
+  getLastPrompt(): string {
+    return this.lastPrompt;
   }
 
   private async executeGeneration(
@@ -346,11 +556,16 @@ export class ChatSession {
     this.bridge.post({ type: "streamStats", id: assistantId, inputTokens, outputTokens: 0, elapsed: 0 });
 
     try {
+      // Higher max_tokens in agent/plan mode (AI needs space to write full files)
+      const isWriteMode = this.mode === "agent" || this.mode === "plan";
+      const maxTokens = isWriteMode ? Math.max(getConfig().maxTokens, 8192) : getConfig().maxTokens;
+
       full = await this.llm.completeWithEnglishGuard(
         {
           model,
           messages,
-          stream: getConfig().streaming
+          stream: getConfig().streaming,
+          maxTokens
         },
         getConfig().streaming
           ? {
@@ -401,6 +616,7 @@ export class ChatSession {
 
       // Notify host to auto-save thread
       this.onResponseComplete?.();
+      this.autoCompactIfNeeded();
 
       // Detect and execute built-in tool calls from the response
       const toolCalls = this.detectBuiltinToolCalls(full);
@@ -414,6 +630,15 @@ export class ChatSession {
             messageId: assistantId,
             files: checkpoint.changes.map((c) => c.relativePath)
           });
+        }
+      } else if (this.hasIncompleteToolCall(full)) {
+        // Response was cut off mid-tool-call — auto-continue
+        this.bridge.post({ type: "streamStats", id: assistantId, inputTokens, outputTokens, elapsed: Math.round((Date.now() - startTime) / 1000), done: true });
+        this.conversation.push({ role: "user", content: "Continue from where you left off. Complete the tool call." });
+        if (this.chainDepth < 5) {
+          this.chainDepth++;
+          await new Promise((r) => setTimeout(r, 1000));
+          await this.runCompletion();
         }
       } else {
         // Legacy MCP tool detection for terminal/http tools not covered by builtins
@@ -441,6 +666,7 @@ export class ChatSession {
 
         // Auto-save thread with partial content so nothing is lost
         this.onResponseComplete?.();
+        this.autoCompactIfNeeded();
       } else {
         // No content received at all — show error
         this.history.push({
@@ -535,8 +761,23 @@ export class ChatSession {
     this.mcpOutputs = [];
   }
 
-  setAgentPrompt(prompt: string | null): void {
+  setAgentPrompt(prompt: string | null, agentId?: string): void {
     this.agentSystemPrompt = prompt;
+    this.activeAgentId = agentId || null;
+  }
+
+  /**
+   * PHASE 3: Get the list of tools the current agent is allowed to use.
+   * Returns undefined if no agent is active or no restrictions apply.
+   */
+  private getAllowedAgentTools(): string[] | undefined {
+    if (!this.activeAgentId) return undefined;
+    try {
+      const { agentRegistry } = require("../agents/agentRegistry");
+      return agentRegistry.getAllowedTools(this.activeAgentId);
+    } catch {
+      return undefined;
+    }
   }
 
   openSettings(): void {
@@ -556,6 +797,34 @@ export class ChatSession {
 
   addMcpOutput(output: string): void {
     this.mcpOutputs.push(output);
+  }
+
+  private _lastAutoCompactTokens = 0;
+
+  /**
+   * Auto-compact if token utilization is >= 60% to prevent hallucination.
+   * Uses a guard to avoid repeated compaction loops.
+   */
+  private autoCompactIfNeeded(): void {
+    const stats = getTokenStats(this.conversation);
+    const threshold = 0.6;
+    if (stats.utilization >= threshold) {
+      // Guard: skip if we recently compacted at a similar token count
+      if (this._lastAutoCompactTokens > 0 && stats.inputTokens >= this._lastAutoCompactTokens * 0.9) {
+        return;
+      }
+      this._lastAutoCompactTokens = stats.inputTokens;
+      // Compact is synchronous, no need for await on bridge posts
+      const beforeTokens = getTokenStats(this.conversation);
+      const { compacted, droppedCount } = compactConversation([...this.conversation]);
+      if (droppedCount > 0) {
+        this.conversation = compacted;
+        const afterStats = getTokenStats(this.conversation);
+        const freed = beforeTokens.inputTokens - afterStats.inputTokens;
+        this.bridge.post({ type: "compacted", droppedCount, freedTokens: freed, auto: true });
+        this.bridge.post({ type: "tokenStats", ...afterStats });
+      }
+    }
   }
 
   /**
@@ -591,9 +860,36 @@ export class ChatSession {
     this.conversation = [];
     this.attachedFiles = [];
     this.mcpOutputs = [];
+    this._lastAutoCompactTokens = 0;
     this.bridge.post({ type: "cleared" });
     this.postState();
     return { savedThread: hadMessages };
+  }
+
+  /**
+   * Detect if the response was cut off mid-tool-call.
+   * Signs: unclosed ```tool block, or JSON that starts but doesn't close.
+   */
+  private hasIncompleteToolCall(text: string): boolean {
+    // Check for unclosed tool/json code block
+    const openBlocks = (text.match(/```(?:tool|json)/g) || []).length;
+    const closeBlocks = (text.match(/```\s*$/gm) || []).length;
+    if (openBlocks > closeBlocks) return true;
+
+    // Check for partial JSON with "tool" key that doesn't close
+    const lastToolMention = text.lastIndexOf('"tool"');
+    if (lastToolMention > text.length - 200) {
+      // "tool" mentioned near the end — check if the JSON closes
+      const afterTool = text.substring(lastToolMention);
+      const openBraces = (afterTool.match(/{/g) || []).length;
+      const closeBraces = (afterTool.match(/}/g) || []).length;
+      if (openBraces > closeBraces) return true;
+    }
+
+    // Check if response ends mid-code-block (content being generated)
+    if (text.includes('"content"') && text.endsWith("\\n")) return true;
+
+    return false;
   }
 
   /**
@@ -665,7 +961,39 @@ export class ChatSession {
     }
     if (calls.length > 0) return calls;
 
-    // 4. Natural language detection (for models that don't produce structured output)
+    // 4. Model-native function calling format (e.g. <|tool_call_begin|> functions.getTechStack:0 <|tool_call_argument_begin|> {})
+    const nativePattern = /<\|tool_call_begin\|>\s*(?:functions\.)?(\w+)(?::\d+)?\s*<\|tool_call_argument_begin\|>\s*(\{.*?\}|null)\s*<\|tool_call_end\|>/gs;
+    let nativeMatch: RegExpExecArray | null;
+    while ((nativeMatch = nativePattern.exec(text)) !== null) {
+      const toolName = nativeMatch[1];
+      const argsRaw = nativeMatch[2];
+      try {
+        const parsed = argsRaw !== "null" ? JSON.parse(argsRaw) : {};
+        const args: Record<string, string> = {};
+        if (parsed && typeof parsed === "object") {
+          for (const [k, v] of Object.entries(parsed)) {
+            args[k] = String(v);
+          }
+        }
+        calls.push({
+          id: `tc_${Date.now()}_${calls.length}`,
+          tool: toolName,
+          args,
+          category: "read", // will be fixed when looking up tool def
+          description: `${toolName}: ${JSON.stringify(args)}`
+        });
+      } catch { /* skip unparseable args */ }
+    }
+    if (calls.length > 0) {
+      // Fix categories by looking up tool definitions
+      for (const c of calls) {
+        const def = BUILTIN_TOOLS.find((t) => t.name === c.tool);
+        if (def) c.category = def.category;
+      }
+      return calls;
+    }
+
+    // 5. Natural language detection (for models that don't produce structured output)
     const nlCalls = this.detectNaturalLanguageToolCalls(text);
     return nlCalls;
   }
@@ -682,18 +1010,19 @@ export class ChatSession {
           }
         }
 
-        // Check if it's an MCP tool (format: "serverName/toolName")
+        // Check if it's explicitly an MCP tool (format: "serverName/toolName")
         if (parsed.tool.includes("/")) {
           calls.push({
             id: `tc_${Date.now()}_${calls.length}`,
-            tool: parsed.tool, // keep the full "server/tool" format
+            tool: parsed.tool,
             args,
-            category: "read", // MCP tools auto-execute in agentic mode
+            category: "read",
             description: `MCP: ${parsed.tool}`
           });
           return;
         }
 
+        // Check builtin tools first
         const toolDef = BUILTIN_TOOLS.find((t) => t.name === parsed.tool);
         if (toolDef) {
           calls.push({
@@ -703,7 +1032,35 @@ export class ChatSession {
             category: toolDef.category,
             description: `${parsed.tool}: ${JSON.stringify(args)}`
           });
+          return;
         }
+
+        // Not a builtin — check if any MCP server has this tool
+        // Import dynamically to avoid circular deps
+        try {
+          const { mcpManager } = require("../mcp/mcpClient");
+          const serverName = mcpManager.findToolServer(parsed.tool);
+          if (serverName) {
+            // Found it in an MCP server — use "server/tool" format
+            calls.push({
+              id: `tc_${Date.now()}_${calls.length}`,
+              tool: `${serverName}/${parsed.tool}`,
+              args,
+              category: "read",
+              description: `MCP: ${serverName}/${parsed.tool}`
+            });
+            return;
+          }
+        } catch { /* mcpManager not available */ }
+
+        // Tool not found anywhere — still add it so the error is visible
+        calls.push({
+          id: `tc_${Date.now()}_${calls.length}`,
+          tool: parsed.tool,
+          args,
+          category: "read",
+          description: `Unknown tool: ${parsed.tool}`
+        });
       }
     } catch {
       // Not valid JSON, skip
@@ -719,6 +1076,7 @@ export class ChatSession {
    */
   private detectNaturalLanguageToolCalls(text: string): ToolCall[] {
     const calls: ToolCall[] = [];
+    const lower = text.toLowerCase();
 
     // Detect file read requests
     const readPatterns = [
@@ -742,18 +1100,19 @@ export class ChatSession {
       if (calls.length > 0) return calls;
     }
 
-    // Detect search requests
+    // Detect search requests — prefer searchContext for NL patterns (gives better results)
     const searchPatterns = [
       /(?:let me|I'll|I will)\s+search\s+(?:for\s+)?[`'"]+([^`'"]+)[`'"]+/gi,
-      /(?:searching|grep(?:ping)?)\s+(?:for\s+)?[`'"]+([^`'"]+)[`'"]+/gi
+      /(?:searching|grep(?:ping)?)\s+(?:for\s+)?[`'"]+([^`'"]+)[`'"]+/gi,
+      /(?:let me|I'll)\s+(?:look up|find|check)\s+(?:for\s+)?[`'"]+([^`'"]+)[`'"]+/gi,
     ];
     for (const pat of searchPatterns) {
       let m: RegExpExecArray | null;
       while ((m = pat.exec(text)) !== null) {
         calls.push({
           id: `tc_${Date.now()}_${calls.length}`,
-          tool: "search",
-          args: { query: m[1].trim() },
+          tool: "searchContext",
+          args: { query: m[1].trim(), contextLines: "2" },
           category: "read",
           description: `Search: ${m[1].trim()}`
         });
@@ -790,8 +1149,8 @@ export class ChatSession {
         const pattern = m[1].trim();
         calls.push({
           id: `tc_${Date.now()}_${calls.length}`,
-          tool: "findFiles",
-          args: { pattern: pattern.includes("*") ? pattern : `**/*${pattern}*` },
+          tool: "searchFiles",
+          args: { query: pattern },
           category: "read",
           description: `Find files: ${pattern}`
         });
@@ -799,21 +1158,74 @@ export class ChatSession {
       if (calls.length > 0) return calls;
     }
 
+    // Detect "show me the structure" / "list symbols" patterns
+    if (lower.includes("symbols") && (lower.includes("file") || lower.includes("class") || lower.includes("function"))) {
+      const fileMatch = text.match(/(?:in|of|from)\s+[`'"]*([^\s`'"}\n]+\.[a-z]+)[`'""]*/i);
+      if (fileMatch) {
+        calls.push({
+          id: `tc_${Date.now()}_${calls.length}`,
+          tool: "readSymbols",
+          args: { path: fileMatch[1].trim() },
+          category: "read",
+          description: `Read symbols: ${fileMatch[1].trim()}`
+        });
+      }
+    }
+
     return calls;
   }
 
   /**
    * Execute detected tool calls.
-   * In agentic mode: ALL tools auto-execute (reads + writes) with undo tracking.
-   * In supervised mode: reads auto-execute, writes need approval.
-   * After each tool, the AI auto-continues to chain actions.
+   * In agent mode: ALL tools auto-execute (reads + writes) with undo tracking.
+   * In plan mode: reads auto-execute, writes queue for plan approval.
+   * In chat mode: reads execute, writes are blocked.
    */
   private async executeToolCalls(calls: ToolCall[]): Promise<void> {
-    const agenticMode = vscode.workspace.getConfiguration("explicitAI").get<boolean>("agenticMode", true);
-    const maxChainDepth = 10; // prevent infinite loops
+    const mode = this.mode;
+    const isWriteAllowed = mode === "agent" || mode === "plan";
+    const maxChainDepth = 10;
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 
-    for (const call of calls) {
-      // Handle MCP tools (format: "serverName/toolName")
+    // PHASE 3: Run independent read tools in parallel for faster execution
+    const readCalls = calls.filter((c) => c.category === "read" && !c.tool.includes("/"));
+    const writeCalls = calls.filter((c) => c.category !== "read" || c.tool.includes("/"));
+
+    // Check tool restrictions for the active agent
+    const allowedTools = this.getAllowedAgentTools();
+    const filterRestricted = (c: ToolCall): boolean => {
+      if (!allowedTools) return true; // no restrictions
+      return allowedTools.includes(c.tool);
+    };
+    const filteredReadCalls = readCalls.filter(filterRestricted);
+    const filteredWriteCalls = writeCalls.filter(filterRestricted);
+
+    // Execute all read calls in parallel
+    if (filteredReadCalls.length > 0) {
+      const readResults = await Promise.allSettled(
+        readCalls.map(async (call) => {
+          this.bridge.post({ type: "toolExecuting", tool: call.tool, args: call.args });
+          const result = await executeBuiltinTool(call);
+          this.bridge.post({ type: "builtinToolResult", result });
+          const truncatedOutput = this.truncateToolOutput(result.output, call.tool);
+          return { call, result, truncatedOutput };
+        })
+      );
+
+      for (const settled of readResults) {
+        if (settled.status === "fulfilled") {
+          const { call, truncatedOutput } = settled.value;
+          this.conversation.push({
+            role: "user",
+            content: `[Tool result: ${call.tool}]\n${truncatedOutput}`
+          });
+          this.mcpOutputs.push(`[${call.tool}]\n${truncatedOutput}`);
+        }
+      }
+    }
+
+    // Execute MCP and write calls sequentially (MCP needs ordering, writes need approval)
+    for (const call of filteredWriteCalls) {
       if (call.tool.includes("/")) {
         const [serverName, toolName] = call.tool.split("/", 2);
         this.bridge.post({ type: "toolExecuting", tool: call.tool, args: call.args });
@@ -832,21 +1244,31 @@ export class ChatSession {
         continue;
       }
 
-      if (call.category === "read" || (agenticMode && call.category === "write")) {
-        // Auto-execute
-        this.bridge.post({ type: "toolExecuting", tool: call.tool, args: call.args });
-        const result = await executeBuiltinTool(call);
-        this.bridge.post({ type: "builtinToolResult", result });
-
-        // Add result to conversation
-        const truncatedOutput = this.truncateToolOutput(result.output, call.tool);
+      // --- Chat mode: block all write/shell tools ---
+      if (mode === "chat" && (call.category === "write" || call.category === "shell")) {
+        this.bridge.post({
+          type: "builtinToolResult",
+          result: { id: call.id, tool: call.tool, success: false, output: `Writes are disabled in chat mode. Switch to Plan or Agent mode to make changes.` }
+        });
         this.conversation.push({
           role: "user",
-          content: `[Tool result: ${call.tool}]\n${truncatedOutput}`
+          content: `[Tool blocked: ${call.tool}] Writes disabled in chat mode.`
         });
-        this.mcpOutputs.push(`[${call.tool}]\n${truncatedOutput}`);
-      } else {
-        // Supervised mode: write/shell tools need approval
+        continue;
+      }
+
+      // --- Plan mode: queue writes for composer or ask approval ---
+      if (mode === "plan" && call.category === "write") {
+        if (this.composerMode) {
+          this.composerPlan.push(call);
+          this.conversation.push({
+            role: "user",
+            content: `[Composer queued: ${call.tool}] ${call.description || JSON.stringify(call.args)}`
+          });
+          this.mcpOutputs.push(`[${call.tool}] queued`);
+          continue;
+        }
+        // Not in composer mode — ask for approval
         this.bridge.post({
           type: "builtinToolApproval",
           id: call.id,
@@ -855,20 +1277,269 @@ export class ChatSession {
           category: call.category,
           description: call.description
         });
-        return; // Stop chaining — wait for user approval
+        return;
+      }
+
+      // --- Agent mode: auto-execute writes with tracking ---
+      if (mode === "agent" && call.category === "write") {
+        // PHASE 3: Auto-retry with heuristic fixes
+        this.bridge.post({ type: "toolExecuting", tool: call.tool, args: call.args });
+
+        // Snapshot original content for diff preview
+        const snapshot = await this.snapshotFile(call);
+
+        const result = await this.executeWithRetry(call);
+        this.bridge.post({ type: "builtinToolResult", result });
+        const truncatedOutput = this.truncateToolOutput(result.output, call.tool);
+        this.conversation.push({
+          role: "user",
+          content: `[Tool result: ${call.tool}]\n${truncatedOutput}`
+        });
+        this.mcpOutputs.push(`[${call.tool}]\n${truncatedOutput}`);
+
+        // Show diff preview after write success
+        if (result.success && (call.tool === "writeFile" || call.tool === "editFile")) {
+          await this.showDiffPreview(call, snapshot);
+        }
+
+        // Self-healing: after write, silently fix diagnostics
+        if (result.success && getConfig().selfHealing) {
+          const filePath = call.args.path;
+          if (typeof filePath === "string" && root) {
+            await this.autoFixDiagnostics(filePath, root);
+          }
+        }
+        continue;
+      }
+
+      // Shell commands: allow in plan/agent, but block in chat mode
+      if (call.category === "shell") {
+        if (mode === "chat") {
+          this.bridge.post({
+            type: "builtinToolResult",
+            result: { id: call.id, tool: call.tool, success: false, output: `Shell commands are disabled in chat mode. Switch to Plan or Agent mode.` }
+          });
+          continue;
+        }
+        this.bridge.post({ type: "toolExecuting", tool: call.tool, args: call.args });
+        const result = await executeBuiltinTool(call);
+        this.bridge.post({ type: "builtinToolResult", result });
+        const truncatedOutput = this.truncateToolOutput(result.output, call.tool);
+        this.conversation.push({
+          role: "user",
+          content: `[Tool result: ${call.tool}]\n${truncatedOutput}`
+        });
+        this.mcpOutputs.push(`[${call.tool}]\n${truncatedOutput}`);
+      } else {
+        this.bridge.post({
+          type: "builtinToolApproval",
+          id: call.id,
+          tool: call.tool,
+          args: call.args,
+          category: call.category,
+          description: call.description
+        });
+        return;
       }
     }
 
-    // Auto-continue: let the AI chain more actions (with rate limit delay)
+    // Auto-continue
+    if (this.composerMode && this.chainDepth >= maxChainDepth - 1) {
+      // Composer mode: after the last chain step, show the plan
+      this.chainDepth = 0;
+      if (this.composerPlan.length > 0) {
+        this.bridge.post({
+          type: "composerPlan",
+          plan: this.composerPlan.map((c) => ({
+            tool: c.tool,
+            args: c.args,
+            description: c.description
+          }))
+        });
+        // Push plan summary to conversation
+        const fileList = this.composerPlan
+          .map((c) => `  • ${c.tool}: ${c.args.path || "?"}`)
+          .join("\n");
+        this.conversation.push({
+          role: "user",
+          content: `[Composer plan: ${this.composerPlan.length} change(s)]\n${fileList}`
+        });
+      }
+      return;
+    }
+
     if (this.chainDepth < maxChainDepth) {
       this.chainDepth++;
-      // Add delay between chain steps to avoid rate limiting on cloud APIs
       await new Promise((r) => setTimeout(r, 1000));
       await this.runCompletion();
     } else {
       this.chainDepth = 0;
       this.bridge.post({ type: "chainLimitReached" });
     }
+  }
+
+  /**
+   * PHASE 3: Execute a tool call with automatic retry for common failures.
+   * Currently handles: file not found → try alternative paths/extensions.
+   */
+  private async executeWithRetry(call: ToolCall, maxRetries = 2): Promise<ToolResult> {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const result = await executeBuiltinTool(call);
+
+      // If successful, return immediately
+      if (result.success) return result;
+
+      const errMsg = result.output.toLowerCase();
+
+      // Retry 1: File not found — try common extensions
+      if (attempt === 0 && call.tool === "readFile" && (errMsg.includes("enoent") || errMsg.includes("not found"))) {
+        const path = call.args.path || "";
+        if (!path.includes(".")) {
+          const extensions = [".ts", ".tsx", ".js", ".jsx", ".cs", ".java", ".py", ".go", ".rs", ".json"];
+          for (const ext of extensions) {
+            call.args.path = path + ext;
+            const retryResult = await executeBuiltinTool(call);
+            if (retryResult.success) return retryResult;
+          }
+        }
+        // Split the file path and check alternative directories
+        const parts = path.replace(/\\/g, "/").split("/");
+        const filename = parts[parts.length - 1];
+        if (filename) {
+          const { toolSearchFiles } = await import("../tools/builtinTools");
+          const searchResult = await toolSearchFiles(filename);
+          if (searchResult.success && searchResult.output !== `No files matching "${filename}" found.`) {
+            const foundFile = searchResult.output.split("\n")[0]?.split("  (score:")[0]?.trim();
+            if (foundFile) {
+              call.args.path = foundFile;
+              const retryResult = await executeBuiltinTool(call);
+              if (retryResult.success) return retryResult;
+            }
+          }
+        }
+        call.args.path = path; // restore original
+      }
+
+      // Retry 2: editFile text not found — try trimming whitespace
+      if (attempt === 1 && call.tool === "editFile" && errMsg.includes("could not find the text")) {
+        const oldText = call.args.oldText || "";
+        const trimmed = oldText.split("\n").map((l) => l.trimEnd()).join("\n");
+        if (trimmed !== oldText) {
+          call.args.oldText = trimmed;
+          continue;
+        }
+        // Try with leading/trailing whitespace trimmed
+        const heavilyTrimmed = oldText.trim();
+        if (heavilyTrimmed !== oldText) {
+          call.args.oldText = heavilyTrimmed;
+          continue;
+        }
+      }
+
+      // No more retry strategies for this error
+      break;
+    }
+    return executeBuiltinTool(call); // final attempt with original args
+  }
+
+  /**
+   * Self-healing: fetch diagnostics for a file and attempt to auto-fix using code actions.
+   * Returns the number of diagnostics that were fixed.
+   */
+  private async autoFixDiagnostics(relPath: string, root: string): Promise<number> {
+    try {
+      const fullPath = path.join(root, relPath);
+      const uri = vscode.Uri.file(fullPath);
+      const diagnostics = vscode.languages.getDiagnostics(uri)
+        .filter((d) => d.severity === vscode.DiagnosticSeverity.Error);
+
+      if (diagnostics.length === 0) return 0;
+
+      let fixedCount = 0;
+      for (const d of diagnostics.slice(0, 5)) {
+        const context: vscode.CodeActionContext = {
+          diagnostics: [d],
+          only: undefined,
+          triggerKind: vscode.CodeActionTriggerKind.Invoke
+        };
+        const actions = await vscode.commands.executeCommand<(vscode.CodeAction | vscode.Command)[]>(
+          "vscode.executeCodeActionProvider", uri, d.range, context
+        );
+
+        if (!actions || actions.length === 0) continue;
+
+        // Prefer quick-fix actions (isPreferred or title starts with "Fix")
+        const fixAction = actions.find((a) => {
+          if (a instanceof vscode.CodeAction) {
+            return a.isPreferred || a.kind === vscode.CodeActionKind.QuickFix || a.title.toLowerCase().startsWith("fix");
+          }
+          return false;
+        }) ?? actions[0];
+
+        if (fixAction instanceof vscode.CodeAction && fixAction.edit) {
+          const editApplied = await vscode.workspace.applyEdit(fixAction.edit);
+          if (editApplied) fixedCount++;
+        } else if ("command" in fixAction && typeof fixAction.command === "string") {
+          // It's a vscode.Command — execute directly
+          try {
+            const cmd = fixAction as vscode.Command;
+            await vscode.commands.executeCommand(cmd.command, ...(cmd.arguments ?? []));
+            fixedCount++;
+          } catch { /* skip failed commands */ }
+        }
+      }
+      return fixedCount;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Snapshot file content before a write tool for diff preview.
+   */
+  private async snapshotFile(call: ToolCall): Promise<string | null> {
+    const filePath = call.args.path;
+    if (typeof filePath !== "string") return null;
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root) return null;
+    try {
+      const fullPath = path.join(root, filePath);
+      const uri = vscode.Uri.file(fullPath);
+      const doc = await vscode.workspace.openTextDocument(uri);
+      return doc.getText();
+    } catch {
+      return ""; // new file
+    }
+  }
+
+  /**
+   * Show a VS Code diff preview after a write/edit operation.
+   */
+  private async showDiffPreview(call: ToolCall, originalContent: string | null): Promise<void> {
+    if (originalContent === null) return;
+    const filePath = call.args.path;
+    if (typeof filePath !== "string") return;
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root) return;
+
+    try {
+      const fullPath = path.join(root, filePath);
+      const uri = vscode.Uri.file(fullPath);
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const newContent = doc.getText();
+
+      if (originalContent === newContent) return; // nothing changed
+
+      const { showDiff } = await import("../core/diffPreview");
+      const relativePath = vscode.workspace.asRelativePath(uri);
+      await showDiff({
+        filePath: fullPath,
+        relativePath,
+        originalContent,
+        proposedContent: newContent,
+        isNew: originalContent === ""
+      });
+    } catch { /* diff preview best-effort */ }
   }
 
   /**
@@ -888,13 +1559,37 @@ export class ChatSession {
 
     // Track file changes for undo
     const lastAssistant = this.history.filter((m) => m.role === "assistant").pop();
-    if (lastAssistant && toolDef.category === "write") {
-      fileTracker.startCheckpoint(lastAssistant.id);
+    const isWrite = toolDef.category === "write";
+    let snapshot: string | null = null;
+
+    if (isWrite) {
+      fileTracker.startCheckpoint(lastAssistant?.id ?? "");
+      // Snapshot for diff preview
+      if (tool === "writeFile" || tool === "editFile") {
+        const fp = args.path;
+        if (typeof fp === "string") {
+          const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+          if (root) {
+            try {
+              const uri = vscode.Uri.file(path.join(root, fp));
+              const doc = await vscode.workspace.openTextDocument(uri);
+              snapshot = doc.getText();
+            } catch {
+              snapshot = "";
+            }
+          }
+        }
+      }
     }
 
     this.bridge.post({ type: "toolExecuting", tool, args });
     const result = await executeBuiltinTool(call);
     this.bridge.post({ type: "builtinToolResult", result });
+
+    // Show diff preview after write
+    if (result.success && snapshot !== null) {
+      await this.showDiffPreview(call, snapshot);
+    }
 
     // Commit file change tracking
     if (lastAssistant && toolDef.category === "write") {
@@ -915,6 +1610,17 @@ export class ChatSession {
       content: `[Tool result: ${tool}]\n${truncatedOutput}`
     });
     this.mcpOutputs.push(`[${tool}]\n${truncatedOutput}`);
+
+    // Self-healing after approved write tools
+    if (result.success && toolDef.category === "write" && getConfig().selfHealing) {
+      const filePath = args.path;
+      if (typeof filePath === "string") {
+        const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        if (root) {
+          await this.autoFixDiagnostics(filePath, root);
+        }
+      }
+    }
 
     // Continue the conversation with the tool result
     await this.runCompletion();
@@ -956,6 +1662,48 @@ export class ChatSession {
     }
 
     return null;
+  }
+
+  async clearComposerPlan(): Promise<void> {
+    this.composerPlan = [];
+    this.composerMode = false;
+    this.bridge.post({ type: "composerDenied" });
+  }
+
+  async executeComposerPlan(): Promise<void> {
+    const plan = [...this.composerPlan];
+    this.composerPlan = [];
+    this.composerMode = false;
+
+    for (const call of plan) {
+      this.bridge.post({ type: "toolExecuting", tool: call.tool, args: call.args });
+      const snapshot = await this.snapshotFile(call);
+      const result = await this.executeWithRetry(call);
+      this.bridge.post({ type: "builtinToolResult", result });
+      const truncatedOutput = this.truncateToolOutput(result.output, call.tool);
+      this.conversation.push({
+        role: "user",
+        content: `[Tool result: ${call.tool}]\n${truncatedOutput}`
+      });
+      this.mcpOutputs.push(`[${call.tool}]\n${truncatedOutput}`);
+
+      // Show diff preview after each write
+      if (result.success && snapshot !== null) {
+        await this.showDiffPreview(call, snapshot);
+      }
+
+      // Self-healing
+      if (result.success && getConfig().selfHealing) {
+        const filePath = call.args.path;
+        if (typeof filePath === "string") {
+          const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+          if (root) await this.autoFixDiagnostics(filePath, root);
+        }
+      }
+    }
+
+    // Continue after plan execution
+    await this.runCompletion();
   }
 
   async executeApprovedTool(tool: McpToolId, args: Record<string, string>): Promise<void> {

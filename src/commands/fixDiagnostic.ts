@@ -62,6 +62,6 @@ Requirements:
 
   if (ChatHost.current) {
     const context = `Full file for reference:\n\`\`\`${doc.languageId}\n// ${fileName}\n${fullFileContent}\n\`\`\``;
-    void ChatHost.current.session.send(prompt, context, true);
+    void ChatHost.current.session.send(prompt, context, undefined, true);
   }
 }

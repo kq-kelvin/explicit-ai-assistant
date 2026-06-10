@@ -4,7 +4,6 @@ import { loadMcpConfig, McpServerConfig } from "./mcpConfig";
 
 /**
  * MCP Client — implements the Model Context Protocol client.
- * Spawns MCP servers as child processes and communicates via JSON-RPC over stdio.
  */
 
 interface JsonRpcRequest {
@@ -49,14 +48,16 @@ export class McpServerConnection {
   private buffer = "";
   private tools: McpTool[] = [];
   private initialized = false;
+  private workspaceRoot: string = "";
 
   constructor(
     public readonly name: string,
     private readonly config: McpServerConfig
   ) {}
 
-  async start(): Promise<void> {
+  async start(workspaceRoot?: string): Promise<void> {
     if (this.process) return;
+    if (workspaceRoot) this.workspaceRoot = workspaceRoot;
 
     const env = { ...process.env, ...(this.config.env || {}) };
     const args = this.config.args || [];
@@ -72,7 +73,6 @@ export class McpServerConnection {
     });
 
     this.process.stderr?.on("data", (data: Buffer) => {
-      // Log stderr but don't crash
       const msg = data.toString().trim();
       if (msg) console.log(`[MCP ${this.name} stderr]: ${msg}`);
     });
@@ -80,15 +80,43 @@ export class McpServerConnection {
     this.process.on("exit", (code) => {
       console.log(`[MCP ${this.name}] exited with code ${code}`);
       this.cleanup();
+      // PHASE 5: Auto-restart with backoff if it crashed unexpectedly
+      if (code !== 0 && code !== null && this.workspaceRoot) {
+        this.scheduleRestart(this.workspaceRoot);
+      }
     });
 
     this.process.on("error", (err) => {
       console.error(`[MCP ${this.name}] spawn error:`, err.message);
       this.cleanup();
+      if (this.workspaceRoot) {
+        this.scheduleRestart(this.workspaceRoot);
+      }
     });
 
-    // Initialize the connection
     await this.initialize();
+  }
+
+  private restartAttempts = 0;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private scheduleRestart(workspaceRoot: string): void {
+    // PHASE 5: Exponential backoff: 5s, 10s, 20s, 40s, max 60s
+    const delay = Math.min(5000 * Math.pow(2, this.restartAttempts), 60000);
+    this.restartAttempts++;
+    console.log(`[MCP ${this.name}] scheduling restart in ${delay}ms (attempt ${this.restartAttempts})`);
+    this.restartTimer = setTimeout(async () => {
+      this.restartTimer = null;
+      try {
+        await this.start(workspaceRoot);
+        if (this.initialized) {
+          this.restartAttempts = 0;
+          console.log(`[MCP ${this.name}] restarted successfully`);
+        }
+      } catch (err) {
+        console.error(`[MCP ${this.name}] restart failed:`, err);
+      }
+    }, delay);
   }
 
   private async initialize(): Promise<void> {
@@ -101,9 +129,7 @@ export class McpServerConnection {
 
       if (response.result) {
         this.initialized = true;
-        // Send initialized notification
         this.sendNotification("notifications/initialized", {});
-        // Discover tools
         await this.discoverTools();
       }
     } catch (err) {
@@ -179,14 +205,12 @@ export class McpServerConnection {
     this.buffer += data;
 
     while (true) {
-      // Parse Content-Length header
       const headerEnd = this.buffer.indexOf("\r\n\r\n");
       if (headerEnd < 0) break;
 
       const header = this.buffer.substring(0, headerEnd);
       const lengthMatch = header.match(/Content-Length:\s*(\d+)/i);
       if (!lengthMatch) {
-        // Try parsing as raw JSON (some servers don't use Content-Length)
         const jsonStart = this.buffer.indexOf("{");
         if (jsonStart >= 0) {
           try {
@@ -222,10 +246,13 @@ export class McpServerConnection {
       this.pending.delete(message.id);
       pending.resolve(message);
     }
-    // Notifications (no id) are ignored for now
   }
 
   stop(): void {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (this.process) {
       this.process.kill();
       this.cleanup();
@@ -260,7 +287,7 @@ export class McpManager {
       this.connections.set(name, connection);
 
       try {
-        await connection.start();
+        await connection.start(workspaceRoot);
       } catch (err) {
         console.error(`[MCP] Failed to start server "${name}":`, err);
         this.connections.delete(name);
@@ -268,19 +295,18 @@ export class McpManager {
     }
   }
 
-  /** Get all available tools across all connected servers */
   getAllTools(): Array<McpTool & { serverName: string }> {
     const tools: Array<McpTool & { serverName: string }> = [];
     for (const [name, conn] of this.connections) {
       if (!conn.isReady()) continue;
       for (const tool of conn.getTools()) {
+        // PHASE 5: Include full parameter schema in the tool description
         tools.push({ ...tool, serverName: name });
       }
     }
     return tools;
   }
 
-  /** Call a tool on the appropriate server */
   async callTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<string> {
     const conn = this.connections.get(serverName);
     if (!conn || !conn.isReady()) {
@@ -289,7 +315,6 @@ export class McpManager {
 
     const result = await conn.callTool(toolName, args);
 
-    // Extract text content from the result
     const texts = result.content
       .filter((c) => c.type === "text" && c.text)
       .map((c) => c.text!);
@@ -301,7 +326,6 @@ export class McpManager {
     return texts.join("\n") || "(no output)";
   }
 
-  /** Find which server has a specific tool */
   findToolServer(toolName: string): string | undefined {
     for (const [name, conn] of this.connections) {
       if (!conn.isReady()) continue;
@@ -333,7 +357,7 @@ export class McpManager {
 
     const connection = new McpServerConnection(serverName, serverConfig);
     this.connections.set(serverName, connection);
-    await connection.start();
+    await connection.start(workspaceRoot);
   }
 
   stopAll(): void {

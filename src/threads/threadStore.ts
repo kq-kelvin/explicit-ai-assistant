@@ -1,6 +1,6 @@
 import * as fs from "fs/promises";
 import * as path from "path";
-import { ChatMessageRecord } from "../chat/chatSession";
+import { ChatMessageRecord, WorkflowMode } from "../chat/chatSession";
 
 export interface ThreadSnapshot {
   id: string;
@@ -9,7 +9,7 @@ export interface ThreadSnapshot {
   lastActivity: number;
   messageCount: number;
   messages: ChatMessageRecord[];
-  mode: "vibe" | "agile";
+  mode: WorkflowMode;
   agentId?: string;
 }
 
@@ -53,7 +53,7 @@ export class ThreadManager {
    * Save or update the current conversation as a thread.
    * If there's an active thread, update it. Otherwise create a new one.
    */
-  saveSnapshot(messages: ChatMessageRecord[], mode: "vibe" | "agile", agentId?: string): ThreadSnapshot {
+  saveSnapshot(messages: ChatMessageRecord[], mode: WorkflowMode, agentId?: string): ThreadSnapshot {
     const active = this.getActive();
 
     // Update existing active thread if it exists

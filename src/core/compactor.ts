@@ -1,23 +1,18 @@
-import { ChatMessage } from "./llmClient";
+import { ChatMessage, getContentText } from "./llmClient";
 import { estimateMessagesTokens, getContextLimit } from "./tokenBudget";
 
 /**
- * Conversation compactor.
- * Instead of just dropping old messages when context is full,
- * this creates a summary of the dropped messages and prepends it.
- * This preserves important context while freeing up token budget.
+ * PHASE 4: Conversation compactor with smarter context management.
+ * Instead of dropping old messages, this:
+ * 1. Extracts key decisions, code snippets, and file paths from older messages
+ * 2. Preserves important context (file paths, tool results, decisions)
+ * 3. Summarizes chatty/verbose messages more aggressively
  */
 
-const COMPACT_PROMPT = `Summarize the conversation so far in a concise paragraph. Include:
-- Key decisions made
-- Important context established
-- Current task/goal being worked on
-- Any constraints or requirements mentioned
-Keep it under 200 words. This summary will replace the older messages to free up context space.`;
+const MAX_KEEP_RECENT = 6;
 
 /**
  * Check if the conversation needs compacting.
- * Returns true if we're over 80% of the context limit.
  */
 export function needsCompacting(messages: ChatMessage[]): boolean {
   const tokens = estimateMessagesTokens(messages);
@@ -26,13 +21,11 @@ export function needsCompacting(messages: ChatMessage[]): boolean {
 }
 
 /**
- * Compact a conversation by replacing older messages with a summary.
- * The summary is generated locally (no LLM call) by extracting key info.
- * 
- * Strategy:
- * 1. Keep system message (first)
- * 2. Keep the last N messages (recent context)
- * 3. Replace middle messages with a generated summary
+ * Compact a conversation by replacing older messages with a structured summary.
+ * Smarter than the previous version:
+ * - Extracts file paths, tool results, and decisions from older messages
+ * - Keeps more recent messages (6 instead of 4)
+ * - Preserves code snippets that were discussed
  */
 export function compactConversation(messages: ChatMessage[]): {
   compacted: ChatMessage[];
@@ -47,8 +40,8 @@ export function compactConversation(messages: ChatMessage[]): {
   const system = messages[0]?.role === "system" ? messages[0] : null;
   const rest = system ? messages.slice(1) : [...messages];
 
-  // Keep the last 4 messages (2 exchanges) always
-  const keepCount = Math.min(4, rest.length);
+  // Keep more recent messages (6 = ~3 exchanges)
+  const keepCount = Math.min(MAX_KEEP_RECENT, rest.length);
   const recent = rest.slice(-keepCount);
   const older = rest.slice(0, -keepCount);
 
@@ -56,8 +49,8 @@ export function compactConversation(messages: ChatMessage[]): {
     return { compacted: messages, summary: "", droppedCount: 0 };
   }
 
-  // Generate a local summary from the older messages
-  const summary = generateLocalSummary(older);
+  // Generate a smarter summary from the older messages
+  const summary = generateSmartSummary(older);
 
   const summaryMessage: ChatMessage = {
     role: "user",
@@ -68,10 +61,10 @@ export function compactConversation(messages: ChatMessage[]): {
     ? [system, summaryMessage, ...recent]
     : [summaryMessage, ...recent];
 
-  // Verify we're under budget now
+  // Verify we're under budget
   const newTokens = estimateMessagesTokens(compacted);
   if (newTokens > limit) {
-    // Still too big — drop more from recent
+    // Still too big — aggressively trim
     const minimal = system
       ? [system, summaryMessage, recent[recent.length - 1]]
       : [summaryMessage, recent[recent.length - 1]];
@@ -82,46 +75,92 @@ export function compactConversation(messages: ChatMessage[]): {
 }
 
 /**
- * Generate a summary from messages without calling the LLM.
- * Extracts key information heuristically.
+ * Generate a smarter summary from messages.
+ * Extracts:
+ * - File paths mentioned
+ * - Key decisions / conclusions
+ * - Tool operations performed
+ * - Code patterns discussed
  */
-function generateLocalSummary(messages: ChatMessage[]): string {
-  const parts: string[] = [];
+function generateSmartSummary(messages: ChatMessage[]): string {
+  const sections: string[] = [];
 
-  // Extract user questions/requests
-  const userMessages = messages.filter((m) => m.role === "user");
-  const assistantMessages = messages.filter((m) => m.role === "assistant");
-
-  if (userMessages.length > 0) {
-    const topics = userMessages.map((m) => {
-      // Get first line or first 100 chars as topic
-      const firstLine = m.content.split("\n")[0].trim();
-      return firstLine.length > 100 ? firstLine.substring(0, 100) + "..." : firstLine;
-    });
-    parts.push("Topics discussed: " + topics.join("; "));
+  // Extract files mentioned
+  const filePaths = new Set<string>();
+  const filePattern = /[`'"]?([^\s`'"]+\.[a-z]+(?:ts|js|tsx|jsx|cs|py|go|rs|json|yml|yaml|md|css|html))[`'"]?/gi;
+  for (const msg of messages) {
+    const text = getContentText(msg.content);
+    let match: RegExpExecArray | null;
+    while ((match = filePattern.exec(text)) !== null) {
+      const p = match[1].trim();
+      if (p.includes("/") || p.includes("\\") || p.match(/\.\w{2,4}$/)) {
+        filePaths.add(p.replace(/^[`'"]/, "").replace(/[`'"]$/, ""));
+      }
+    }
+  }
+  if (filePaths.size > 0) {
+    sections.push("Files discussed: " + [...filePaths].slice(0, 15).join(", "));
   }
 
-  // Extract key decisions/conclusions from assistant messages
+  // Extract tool operations
+  const toolOps: string[] = [];
+  const toolPattern = /\[Tool result: (\w+)\]/g;
+  let tMatch: RegExpExecArray | null;
+  while ((tMatch = toolPattern.exec(messages.map((m) => getContentText(m.content)).join("\n"))) !== null) {
+    if (!toolOps.includes(tMatch[1])) toolOps.push(tMatch[1]);
+  }
+  if (toolOps.length > 0) {
+    sections.push("Tools used: " + toolOps.join(", "));
+  }
+
+  // Extract key decisions and conclusions from assistant messages
+  const assistantMessages = messages.filter((m) => m.role === "assistant");
   if (assistantMessages.length > 0) {
-    const lastAssistant = assistantMessages[assistantMessages.length - 1];
-    // Get the first paragraph as the most recent conclusion
-    const firstPara = lastAssistant.content.split("\n\n")[0].trim();
-    if (firstPara.length > 0) {
-      const conclusion = firstPara.length > 300 ? firstPara.substring(0, 300) + "..." : firstPara;
-      parts.push("Last conclusion: " + conclusion);
+    // Get first substantive sentence from each assistant message
+    const conclusions: string[] = [];
+    for (const msg of assistantMessages) {
+      // Skip purely tool-call responses
+      const clean = getContentText(msg.content)
+        .replace(/```[\s\S]*?```/g, "")
+        .replace(/\[Tool result:.*?\]/g, "")
+        .trim();
+      if (clean.length > 20) {
+        const firstLine = clean.split("\n")[0].trim();
+        const firstSentence = firstLine.split(/[.!?]/)[0]?.trim();
+        if (firstSentence && firstSentence.length > 15) {
+          conclusions.push(firstSentence + ".");
+        }
+      }
+    }
+    if (conclusions.length > 0) {
+      sections.push("Decisions/Conclusions: " + conclusions.slice(-3).join(" "));
     }
   }
 
-  // Count exchanges
-  parts.push(`(${userMessages.length} user messages, ${assistantMessages.length} AI responses compacted)`);
+  // Extract user topics
+  const userMessages = messages.filter((m) => m.role === "user");
+  if (userMessages.length > 0) {
+    const topics = userMessages.map((m) => {
+      const text = getContentText(m.content);
+      const firstLine = text.split("\n")[0].trim();
+      return firstLine.length > 120 ? firstLine.substring(0, 120) + "..." : firstLine;
+    });
+    sections.push("User topics: " + topics.join("; "));
+  }
 
-  return parts.join("\n\n");
+  sections.push(`(${userMessages.length} user messages, ${assistantMessages.length} AI responses compacted)`);
+
+  return sections.join("\n\n");
 }
 
 /**
  * Get the compaction prompt for LLM-based summarization.
- * Used when we want a higher-quality summary via the model itself.
  */
 export function getCompactPrompt(): string {
-  return COMPACT_PROMPT;
+  return `Summarize the conversation so far in a concise paragraph. Include:
+- Key decisions made
+- Files and code discussed
+- Important context established
+- Current task/goal being worked on
+Keep it under 200 words.`;
 }

@@ -24,6 +24,8 @@ import { InlineCompletionProvider } from "./completions/inlineProvider";
 import { terminalWatcher } from "./core/terminalWatcher";
 import { registerDiffProvider } from "./core/diffPreview";
 import { mcpManager } from "./mcp/mcpClient";
+import { invalidateWorkspaceIndex } from "./tools/builtinTools";
+import { invalidateCodebaseIndex } from "./core/codebaseIndex";
 
 export function activate(context: vscode.ExtensionContext): void {
   const chatProvider = new ChatViewProvider(context.extensionUri);
@@ -57,6 +59,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand("explicitAI.stopGeneration", () => {
       ChatHost.current?.session.stop();
+    }),
+    vscode.commands.registerCommand("explicitAI.retry", () => {
+      void ChatHost.current?.session.retry();
     }),
     vscode.commands.registerCommand("explicitAI.openMcpConfig", () => {
       if (root) void openMcpConfigInEditor(root);
@@ -132,6 +137,13 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   });
   context.subscriptions.push({ dispose: () => terminalWatcher.dispose() });
+
+  // PHASE 4: Watch for file changes to invalidate workspace index
+  const fileWatcher = vscode.workspace.createFileSystemWatcher("**/*.{ts,tsx,js,jsx,cs,java,py,go,rs,vue,svelte,html,css,json}");
+  fileWatcher.onDidCreate(() => { invalidateWorkspaceIndex(); invalidateCodebaseIndex(); });
+  fileWatcher.onDidDelete(() => { invalidateWorkspaceIndex(); invalidateCodebaseIndex(); });
+  fileWatcher.onDidChange(() => { invalidateWorkspaceIndex(); invalidateCodebaseIndex(); });
+  context.subscriptions.push(fileWatcher);
 
   // Send initial active file on activation
   if (vscode.window.activeTextEditor && ChatHost.current) {

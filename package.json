@@ -2,7 +2,7 @@
   "name": "explicit-ai-assistant",
   "displayName": "Explicit AI — Agile Development Assistant",
   "description": "AI-powered agile development right in VS Code. Plan sprints, manage tasks, review code, and build features with @agent commands and #file context. Works with any OpenAI-compatible API — LM Studio, Ollama, OpenAI, Groq, Together, and more. No telemetry, no auto-indexing. You control what the AI sees.",
-  "version": "2.0.0",
+  "version": "2.0.3",
   "author": "Kelvin Danga",
   "publisher": "kelvin-danga",
   "license": "MIT",
@@ -152,6 +152,11 @@
           "default": true,
           "description": "Enable inline code completions (autocomplete as you type)."
         },
+        "explicitAI.allowImages": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow pasting images into chat (vision-capable model required)."
+        },
         "explicitAI.agenticMode": {
           "type": "boolean",
           "default": true,
@@ -176,6 +181,16 @@
           "type": "boolean",
           "default": false,
           "description": "Allow http.request MCP tool."
+        },
+        "explicitAI.selfHealing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto-fix lint/compile errors after each write/edit using code actions."
+        },
+        "explicitAI.proactiveScanning": {
+          "type": "boolean",
+          "default": true,
+          "description": "Proactively scan files for diagnostics when the user mentions errors or problems."
         }
       }
     },
@@ -278,6 +293,11 @@
       {
         "command": "explicitAI.autoFix",
         "title": "Explicit AI: Auto-Fix Errors",
+        "category": "Explicit AI"
+      },
+      {
+        "command": "explicitAI.retry",
+        "title": "Explicit AI: Retry Last Prompt",
         "category": "Explicit AI"
       }
     ],
@@ -392,6 +412,11 @@
         "key": "ctrl+shift+.",
         "mac": "cmd+shift+.",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "explicitAI.retry",
+        "key": "ctrl+shift+r",
+        "mac": "cmd+shift+r"
       }
     ]
   },

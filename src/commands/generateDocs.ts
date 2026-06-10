@@ -42,6 +42,6 @@ Style:
 
   if (ChatHost.current) {
     const context = `\`\`\`${doc.languageId}\n// ${fileName}\n${code}\n\`\`\``;
-    void ChatHost.current.session.send(prompt, context, true);
+    void ChatHost.current.session.send(prompt, context, undefined, true);
   }
 }

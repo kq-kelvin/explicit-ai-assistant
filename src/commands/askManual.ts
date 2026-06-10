@@ -17,7 +17,7 @@ export async function askManual(): Promise<void> {
     { location: vscode.ProgressLocation.Notification, title: "Explicit AI" },
     async () => {
       try {
-        const built = ContextBuilder.build({ userPrompt: prompt });
+        const built = await ContextBuilder.build({ userPrompt: prompt });
         const client = new LLMClient();
         const result = await client.completeWithEnglishGuard({
           model: getModelForCategory("chat"),

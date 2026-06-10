@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { ChatSession, WebviewBridge } from "../chat/chatSession";
+import { ChatSession, WebviewBridge, WorkflowMode } from "../chat/chatSession";
 import { ModelCategory } from "../core/config";
 import { McpToolId } from "../mcp/types";
 import { loadMcpConfig, saveMcpConfig, openMcpConfigInEditor } from "../mcp/mcpConfig";
@@ -10,12 +10,11 @@ import { getGitDiff } from "../core/gitContext";
 import { exportAsMarkdown, exportAsJson } from "../core/exportConversation";
 import { projectMemory } from "../core/memory";
 import { planManager } from "../core/planner";
-
-type WorkflowMode = "vibe" | "agile";
+import { listSkills } from "../core/skills";
 
 type Inbound =
   | { type: "ready" }
-  | { type: "send"; prompt: string; context: string; skipPreview?: boolean }
+  | { type: "send"; prompt: string; context: string; skipPreview?: boolean; images?: string[] }
   | { type: "confirmPayload"; prompt: string; context: string }
   | { type: "cancelPayload" }
   | { type: "clear" }
@@ -30,7 +29,6 @@ type Inbound =
   | { type: "mcpRun"; tool: McpToolId; args: Record<string, string> }
   | { type: "dropPaths"; paths: string[] }
   | { type: "setMode"; mode: WorkflowMode }
-  | { type: "setExecMode"; mode: "agentic" | "supervised" }
   | { type: "getThreads" }
   | { type: "switchThread"; threadId: string }
   | { type: "revertThread"; threadId: string }
@@ -77,7 +75,10 @@ type Inbound =
   | { type: "autoPlan"; requirement: string }
   | { type: "approveBuiltinTool"; tool: string; args: Record<string, string> }
   | { type: "denyBuiltinTool" }
-  | { type: "suggestFiles"; query: string };
+  | { type: "executeComposer" }
+  | { type: "denyComposer" }
+  | { type: "suggestFiles"; query: string }
+  | { type: "getSkills" };
 
 export class ChatHost {
   static current: ChatHost | undefined;
@@ -128,7 +129,7 @@ export class ChatHost {
         void this.sendAgents();
         break;
       case "send":
-        void s.send(msg.prompt, msg.context, msg.skipPreview);
+        void s.send(msg.prompt, msg.context, msg.images, msg.skipPreview);
         break;
       case "confirmPayload":
         void s.confirmPayload(msg.prompt, msg.context);
@@ -165,7 +166,7 @@ export class ChatHost {
         void s.runMcpTool(msg.tool, msg.args);
         break;
       case "dropPaths":
-        void this.resolveAndAttachPaths(msg.paths);
+        void this.resolveDropPaths(msg.paths);
         break;
       case "dropFiles":
         // Webview can't get file paths from drag — use file picker as fallback
@@ -176,10 +177,9 @@ export class ChatHost {
         break;
       case "setMode":
         this.currentMode = msg.mode;
+        // Apply mode-specific session settings
+        this.session.setMode(msg.mode);
         this.autoSaveThread();
-        break;
-      case "setExecMode":
-        void vscode.workspace.getConfiguration("explicitAI").update("agenticMode", msg.mode === "agentic", vscode.ConfigurationTarget.Workspace);
         break;
       case "getThreads":
         await this.sendThreads();
@@ -314,8 +314,18 @@ export class ChatHost {
       case "denyBuiltinTool":
         this.webview.postMessage({ type: "builtinToolDenied" });
         break;
+      case "executeComposer":
+        void this.session.executeComposerPlan();
+        break;
+      case "denyComposer":
+        this.session.clearComposerPlan();
+        this.webview.postMessage({ type: "composerDenied" });
+        break;
       case "suggestFiles":
         await this.suggestFiles(msg.query);
+        break;
+      case "getSkills":
+        await this.sendSkills();
         break;
     }
   }
@@ -438,6 +448,94 @@ export class ChatHost {
 
     if (resolved.length > 0) {
       await this.session.attachPaths(resolved);
+
+      // Auto-attach active file and selection when dropping files
+      this.attachCurrentActiveFile();
+      const editor = vscode.window.activeTextEditor;
+      if (editor && !editor.selection.isEmpty) {
+        await this.session.attachSelection();
+      }
+    }
+  }
+
+  /**
+   * Resolve dropped file paths to relative paths and send back to webview
+   * so it can insert `#path` mentions in the textarea.
+   */
+  private async resolveDropPaths(paths: string[]): Promise<void> {
+    const root = this.getWorkspaceRoot();
+    if (!root) {
+      // No workspace — just attach directly
+      if (paths.length > 0) {
+        const path = await import("path");
+        const absPaths = paths.filter((p) => p.match(/^[A-Z]:\\/i) || path.isAbsolute(p));
+        await this.session.attachPaths(absPaths);
+      }
+      return;
+    }
+
+    const fileMentions: string[] = [];
+    const pathMod = require("path");
+
+    for (const p of paths) {
+      const trimmed = p.trim();
+      if (!trimmed) continue;
+
+      let absPath = "";
+
+      // Case 1: file:// URI (from OS drag or VS Code)
+      if (trimmed.startsWith("file://")) {
+        absPath = decodeURIComponent(trimmed.replace(/^file:\/\//i, ""));
+        // Handle /C:/path on Windows: strip leading /
+        if (absPath.match(/^\/[A-Z]:\/?/i)) {
+          absPath = absPath.substring(1);
+        }
+      }
+      // Case 2: Absolute Windows path (C:\...)
+      else if (trimmed.match(/^[A-Z]:\\/i)) {
+        absPath = trimmed;
+      }
+      // Case 3: Absolute Unix path (/...)
+      else if (trimmed.startsWith("/")) {
+        absPath = trimmed;
+      }
+      // Case 4: Relative path from workspace root
+      else if (root && (trimmed.includes("/") || trimmed.includes("\\"))) {
+        absPath = pathMod.join(root, trimmed);
+      }
+      // Case 5: Bare filename — search workspace
+      else if (root && trimmed.includes(".")) {
+        try {
+          const uris = await vscode.workspace.findFiles(`**/${trimmed}`, "**/node_modules/**", 1);
+          if (uris.length > 0) {
+            absPath = uris[0].fsPath;
+          } else {
+            // Try as relative from root anyway
+            absPath = pathMod.join(root, trimmed);
+          }
+        } catch {
+          absPath = pathMod.join(root, trimmed);
+        }
+      }
+      // Case 6: No extension, no separators — try as relative from root
+      else if (root) {
+        absPath = pathMod.join(root, trimmed);
+      }
+
+      if (absPath) {
+        const relPath = pathMod.relative(root, absPath).replace(/\\/g, "/");
+        if (relPath && !relPath.startsWith("..")) {
+          fileMentions.push(relPath);
+          // Also attach the file for context
+          try {
+            await this.session.attachPaths([absPath]);
+          } catch { /* skip if file doesn't exist */ }
+        }
+      }
+    }
+
+    if (fileMentions.length > 0) {
+      this.webview.postMessage({ type: "fileDropResolved", paths: fileMentions });
     }
   }
 
@@ -520,6 +618,11 @@ export class ChatHost {
     this.webview.postMessage({ type: "agents", agents: agentRegistry.getAll() });
   }
 
+  private async sendSkills(): Promise<void> {
+    const skills = await listSkills();
+    this.webview.postMessage({ type: "skillsList", skills });
+  }
+
   private async promptAddAgent(): Promise<void> {
     const name = await vscode.window.showInputBox({ prompt: "Agent name", placeHolder: "e.g. Code Reviewer" });
     if (!name) return;
@@ -564,7 +667,7 @@ export class ChatHost {
     if (root) await agentRegistry.load(root);
     const agent = agentRegistry.get(agentId);
     if (agent) {
-      this.session.setAgentPrompt(agent.systemPrompt);
+      this.session.setAgentPrompt(agent.systemPrompt, agentId);
       void vscode.window.showInformationMessage(`Agent "${agent.name}" active.`);
     }
   }
@@ -731,7 +834,7 @@ export class ChatHost {
     if (!root) return;
     const history = this.session.getHistory();
     if (history.length === 0) return;
-    const mode = this.currentMode || "vibe";
+    const mode = this.currentMode || "chat";
     threadManager.saveSnapshot(history, mode, this.activeAgentId ?? undefined);
     void threadManager.persist(root);
   }
@@ -844,26 +947,29 @@ export class ChatHost {
         files = uris.map((u) => vscode.workspace.asRelativePath(u));
       } else {
         // Strategy 1: Exact substring match (most reliable)
-        const exactUris = await vscode.workspace.findFiles(`**/*${query}*`, "**/node_modules/**", 20);
+        const exactUris = await vscode.workspace.findFiles(`**/*${query}*`, "**/node_modules/**", 50);
         files = exactUris.map((u) => vscode.workspace.asRelativePath(u));
 
         // Strategy 2: If no exact matches, try case-insensitive by lowering the glob
         if (files.length === 0) {
-          const lowerUris = await vscode.workspace.findFiles(`**/*${query.toLowerCase()}*`, "**/node_modules/**", 20);
+          const lowerUris = await vscode.workspace.findFiles(`**/*${query.toLowerCase()}*`, "**/node_modules/**", 50);
           files = lowerUris.map((u) => vscode.workspace.asRelativePath(u));
         }
 
         // Strategy 3: If still nothing, try fuzzy glob
         if (files.length === 0 && query.length >= 3) {
           const fuzzyGlob = "**/*" + query.split("").join("*") + "*";
-          const fuzzyUris = await vscode.workspace.findFiles(fuzzyGlob, "**/node_modules/**", 20);
+          const fuzzyUris = await vscode.workspace.findFiles(fuzzyGlob, "**/node_modules/**", 50);
           files = fuzzyUris.map((u) => vscode.workspace.asRelativePath(u));
         }
 
-        // Score and sort by relevance
+        // Score and sort by relevance — prefer basename matches
         if (files.length > 0) {
           files = files
-            .map((f) => ({ path: f, score: this.fuzzyScore(query, f) }))
+            .map((f) => ({
+              path: f,
+              score: this.fuzzyScore(query, f)
+            }))
             .sort((a, b) => b.score - a.score)
             .slice(0, 15)
             .map((f) => f.path);
@@ -883,6 +989,11 @@ export class ChatHost {
     let score = 0;
     let qi = 0;
     let lastMatchIdx = -1;
+
+    // Major bonus for matching in basename (filename without directory)
+    const basename = t.split("/").pop() || t.split("\\").pop() || t;
+    if (basename.includes(q)) score += 50;
+    if (basename.startsWith(q)) score += 30;
 
     for (let ti = 0; ti < t.length && qi < q.length; ti++) {
       if (t[ti] === q[qi]) {
@@ -1055,7 +1166,7 @@ For each task provide:
 Format as a numbered list. Be specific and actionable.`;
 
     if (ChatHost.current) {
-      void ChatHost.current.session.send(prompt, "", true);
+      void ChatHost.current.session.send(prompt, "", undefined, true);
     }
   }
 }

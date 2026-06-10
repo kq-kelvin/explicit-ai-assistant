@@ -1,92 +1,95 @@
-# Explicit AI Assistant
+# Explicit AI — Agile Development Assistant
 
-A VS Code extension for AI-driven agile development with explicit context control. No auto-indexing, no hidden magic — you control exactly what the AI sees.
+A VS Code extension for AI-driven development with **explicit context control**. No auto-indexing, no hidden magic — you control exactly what the AI sees. Works with any OpenAI-compatible API: LM Studio, Ollama, OpenAI, Groq, Together, and more.
+
+**No telemetry. No data collection. Your code stays local.**
 
 ## Features
 
-### Dual Workflow Modes
+### Three Workflow Modes
 
-- **Vibe Mode** — Chat first, then build. Explore ideas and iterate as you discover needs.
-- **Agile Mode** — Plan enough to start, then build, test, and improve continuously in small cycles.
+Switch between modes with **Tab** (or click the badge in the textarea):
 
-Switch modes anytime from the chat UI. Conversations auto-save as threads when you switch.
+| Mode | Icon | Behavior |
+|------|------|----------|
+| **Chat** | 💬 | Just chat — no tool execution, no file changes. Quick Q&A. |
+| **Plan** | 📋 | Explores & plans first, shows the plan for approval, then applies changes. |
+| **Agent** | 🤖 | Full auto-execution with tool chaining, undo support, and self-healing. |
 
-### AI-Powered Agile Planning
+### Inline Completions
 
-Full sprint-based agile workflow built into the chat:
+Ghost text autocomplete as you type — powered by your local model. Tab to accept. Configurable via `explicitAI.inlineCompletions`.
 
-#### Plans & Tasks
+### Multi-Modal (Image Input)
 
-- Create plans with goals and break them into tasks
-- Tasks support priority (high/medium/low), story points, acceptance criteria, and dependencies
-- Auto-plan: describe a requirement and the AI suggests a task breakdown
-- Dependency tracking: see which tasks are blocked vs ready to start
+Paste screenshots or images into chat to ask about them. Supported by vision-capable models. Configurable via `explicitAI.allowImages`.
 
-#### Sprints
+### Drag & Drop File Mentions
 
-- Create time-boxed sprints (default 14 days)
-- Assign tasks to sprints
-- Track velocity (story points completed per sprint)
-- Sprint context automatically injected into AI prompts
+Drag files from the VS Code explorer into the chat input — automatically inserts `#relative/path` at cursor and attaches the file for context.
 
-#### Retrospectives
+### Skills System
 
-- Record what went well, what needs improvement, and action items
-- Tied to sprints for historical tracking
-- Inspect-and-adapt feedback loop
-
-### Agents
-
-Custom AI personas stored as JSON in `.explicitai/agents/`:
-
-- Create agents with custom system prompts (e.g., "Code Reviewer", "Architect", "Test Writer")
-- Switch agents on the fly — the system prompt changes accordingly
-- Agents persist across sessions
-
-Built-in agents (always available):
-
-| Agent | Invoke with | Purpose |
-|-------|-------------|---------|
-| Planner | `@planner` | Breaks requirements into tasks with story points and acceptance criteria |
-| Sprint Master | `@sprint-master` | Manages sprints, tracks velocity, suggests next work |
-| Code Reviewer | `@reviewer` | Reviews code for bugs, security, and best practices |
-| Retro Facilitator | `@retro` | Runs retrospectives — what went well, what to improve |
-| Architect | `@architect` | System design, trade-offs, patterns |
-| Test Strategist | `@tester` | Test strategies, what to test, test approaches |
-
-Usage: type `@` in the chat input to see available agents, then write your message:
+Load best-practice skill instructions into the AI's context with `@skill <name>`:
 
 ```
-@planner Build a user authentication system with OAuth2 and email/password
-@reviewer #src/auth/login.ts check this for security issues
-@retro we just finished the sprint, let's reflect
+@skill react        # Load React best practices
+@skill testing      # Load testing best practices
+@skills             # List all available skills
 ```
+
+Skills are stored as markdown in `.explicitai/skills/`. Bundled skills included: `react`, `testing`. Create your own — just add `.md` files.
 
 ### @ and # Syntax
 
-- `@agentName message` — invoke a specific agent for this message (autocomplete on `@`)
-- `#path/to/file` — attach a file to the conversation (autocomplete on `#`)
-- `@filename.ts` — also attaches files (existing behavior)
+- `@agentName message` — invoke a specific agent (autocomplete on `@`)
+- `#relative/path` — attach a file (autocomplete on `#`)
+- `@skill name` — load a skill
+- `@skills` — list available skills
+- `@codebase` — semantic search across codebase
+- `@terminal` — include recent terminal errors
+- `@workspace` — include project file structure
+- `@errors` — include diagnostics
+- `@git` — include uncommitted changes
+- `@selection` — include current editor selection
 
-Examples:
-```
-@planner I need a payment integration with Stripe
-@reviewer #src/api/payments.ts #src/models/Order.ts review these
-@tester #src/auth/login.ts what tests do I need?
-How does #src/core/planner.ts work?
-```
+### Built-in Agents
+
+| Agent | Invoke with | Purpose |
+|-------|-------------|---------|
+| Planner | `@planner` | Breaks requirements into tasks with story points |
+| Sprint Master | `@sprint-master` | Manages sprints, tracks velocity |
+| Code Reviewer | `@reviewer` | Reviews code for bugs and best practices |
+| Retro Facilitator | `@retro` | Runs retrospectives |
+| Architect | `@architect` | System design and trade-offs |
+| Test Strategist | `@tester` | Test strategies |
+
+### Auto-Compaction at 60%
+
+The conversation automatically compacts when token utilization reaches **60%** — older messages are summarized to free context space and prevent hallucination. No manual intervention needed. A visual `[auto]` indicator appears in the chat when it triggers.
+
+### Self-Healing
+
+After every write/edit, the extension auto-fixes lint and compile errors using VS Code code actions. Configurable via `explicitAI.selfHealing`.
+
+### Agile Planning
+
+Full sprint-based agile workflow built into the chat:
+
+- **Plans & Tasks** — Create plans with goals, break into tasks with priorities, story points, acceptance criteria, and dependencies
+- **Sprints** — Time-boxed sprints, task assignment, velocity tracking
+- **Retrospectives** — What went well, what to improve, action items
+- **Auto-Plan** — Describe a requirement and the AI suggests a task breakdown
 
 ### Project Memory
 
-The AI remembers across sessions:
+Persistent memory across sessions:
 
-- Decisions, preferences, patterns, warnings, and knowledge
-- Keyword-based retrieval — relevant memories auto-injected into prompts
+- Decisions, preferences, patterns, warnings, knowledge
+- Keyword-based retrieval into AI prompts
 - Manual remember/forget from the chat UI
 
 ### Built-in Developer Tools
-
-The AI can use workspace tools directly:
 
 | Tool | Category | Approval |
 |------|----------|----------|
@@ -100,7 +103,7 @@ The AI can use workspace tools directly:
 | deleteFile | write | required |
 | runCommand | shell | required |
 
-Read tools execute immediately. Write/shell tools always require your approval.
+Read tools execute immediately. Write/shell tools require approval (except in **Agent** mode with undo support).
 
 ### MCP Integration
 
@@ -110,6 +113,25 @@ Model Context Protocol support with manual approval for every action:
 - Toggle individual tools (filesystem, terminal, HTTP)
 - Enable/disable servers from the UI
 
+### LSP Tools
+
+The AI can query language intelligence directly:
+
+- `getDiagnostics` — errors and warnings for a file
+- `getDefinition` — go to definition
+- `getReferences` — find all references
+- `getHoverInfo` — type info at position
+- `getDocumentSymbols` — outline of a file
+- `getCodeActions` — available quick-fixes
+- `getImplementations` — find implementations
+- `getTypeDefinition` — go to type definition
+
+### Thread History
+
+- Conversations auto-save as threads
+- Switch between threads or revert to a previous state
+- Threads track mode (chat/plan/agent) and active agent
+
 ### Commands
 
 | Command | Keybinding | Description |
@@ -117,35 +139,32 @@ Model Context Protocol support with manual approval for every action:
 | Open Chat | `Ctrl+Shift+A` | Open the AI chat |
 | Ask About Selection | `Ctrl+Shift+E` | Ask about selected code |
 | Ask (No Context) | `Ctrl+Shift+M` | Free-form question |
-| Explain This Code | `Ctrl+Shift+H` | Explain current file/selection |
+| Explain This Code | `Ctrl+Shift+H` | Explain current file |
 | Fix Errors in File | `Ctrl+Shift+F` | Fix diagnostics |
-| Generate Tests | `Ctrl+Shift+T` | Unit tests or behavior snapshots |
+| Generate Tests | `Ctrl+Shift+T` | Unit tests |
 | New Session | `Ctrl+Shift+N` | Save thread and start fresh |
-| Stop Generation | `Ctrl+Shift+X` | Cancel current response |
+| Stop Generation | `Ctrl+Shift+X` | Cancel response |
+| Inline Chat | `Ctrl+K` | Edit code inline |
+| Auto-Fix Errors | `Ctrl+Shift+.` | Auto-fix diagnostics |
+| Retry Last Prompt | `Ctrl+Shift+R` | Retry with same prompt |
 | Generate PR Description | — | From git diff + commits |
 | Generate Documentation | — | JSDoc/TSDoc for exports |
 | Ask About Codebase | — | Workspace-aware questions |
 | Export Conversation | — | Markdown or JSON |
-| Check LM Studio Connection | — | Health check |
-
-### Thread History
-
-- Conversations auto-save as threads
-- Switch between threads or revert to a previous state
-- Threads track mode (vibe/agile) and active agent
+| Check Connection | — | Health check |
 
 ### Context Management
 
 - Token budget tracking with visual utilization bar
-- Automatic conversation compaction (summarizes old messages to free space)
-- Manual compact button when you want to free context immediately
-- Stack detection auto-injects project info (framework, language, test runner, etc.)
+- **Automatic compaction at 60%** utilization
+- Manual compact button
+- Stack detection auto-injects project info
 
 ## Setup
 
-1. Install [LM Studio](https://lmstudio.ai/) and load a model
+1. Install [LM Studio](https://lmstudio.ai/) (or any OpenAI-compatible provider) and load a model
 2. Start the local server (default: `http://localhost:1234`)
-3. Install this extension
+3. Install the extension from VS Code marketplace
 4. Open the Explicit AI sidebar from the activity bar
 
 ### Configuration
@@ -154,80 +173,20 @@ All settings under `explicitAI.*` in VS Code settings:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `lmStudioBaseUrl` | `http://localhost:1234` | LM Studio server URL |
+| `lmStudioBaseUrl` | `http://localhost:1234` | API base URL |
+| `apiUrl` | `{baseUrl}/v1/chat/completions` | Chat completions endpoint |
+| `apiKey` | `""` | API key for cloud providers |
 | `defaultModel` | `meta-llama-3.1-8b-instruct` | Fallback model |
 | `codeModel` | `codeqwen1.5-7b-chat` | Model for code tasks |
+| `chatModel` | `meta-llama-3.1-8b-instruct` | Model for chat |
+| `contextWindow` | `32768` | Model context window |
 | `streaming` | `true` | Stream tokens via SSE |
 | `temperature` | `0.7` | Sampling temperature |
 | `maxTokens` | `4096` | Max tokens per response |
-| `enforceEnglish` | `true` | Auto-retry non-English responses |
+| `inlineCompletions` | `true` | Enable inline completions |
+| `allowImages` | `true` | Allow pasting images |
+| `selfHealing` | `true` | Auto-fix errors after writes |
 | `mcpEnabled` | `false` | Enable MCP tools |
-
-## Agile Workflow Guide
-
-### Quick Start (Agent-Driven)
-
-The fastest way to do agile development:
-
-```
-@planner Build a REST API for user management with CRUD operations
-```
-
-The planner agent breaks it into tasks with story points and acceptance criteria. Then:
-
-```
-@sprint-master create a sprint and pull in the high-priority tasks
-@sprint-master what should I work on next?
-@reviewer #src/controllers/UserController.ts
-@retro we finished the sprint
-```
-
-### Manual Workflow
-
-1. Switch to **Agile** mode in the chat
-2. Create a plan: give it a title and goal
-3. Use `@planner` with your requirement — the AI breaks it into tasks
-4. Create a sprint and assign tasks
-5. Start the sprint
-6. Work through tasks, updating status as you go
-7. Complete the sprint — check velocity
-8. Run `@retro` for a retrospective
-
-### Message API (for webview integration)
-
-Plans:
-```json
-{ "type": "createPlan", "title": "Auth System", "goal": "Secure user authentication" }
-{ "type": "getPlan" }
-```
-
-Tasks:
-```json
-{ "type": "addDetailedTask", "title": "Login endpoint", "description": "POST /auth/login", "priority": "high", "storyPoints": 5, "acceptanceCriteria": ["Returns JWT", "Rate limited"], "dependsOn": [] }
-{ "type": "updateTaskStatus", "taskId": "task_xxx", "status": "done" }
-{ "type": "setStoryPoints", "taskId": "task_xxx", "points": 3 }
-{ "type": "setAcceptanceCriteria", "taskId": "task_xxx", "criteria": ["Passes tests"] }
-{ "type": "setDependencies", "taskId": "task_xxx", "dependsOn": ["task_yyy"] }
-```
-
-Sprints:
-```json
-{ "type": "createSprint", "name": "Sprint 1", "goal": "Core auth", "durationDays": 7 }
-{ "type": "addTaskToSprint", "sprintId": "sprint_xxx", "taskId": "task_xxx" }
-{ "type": "startSprint", "sprintId": "sprint_xxx" }
-{ "type": "completeSprint", "sprintId": "sprint_xxx" }
-```
-
-Retrospectives:
-```json
-{ "type": "addRetrospective", "wentWell": ["Fast delivery"], "needsImprovement": ["Test coverage"], "actionItems": ["Add CI checks"], "sprintId": "sprint_xxx" }
-{ "type": "getRetrospectives" }
-```
-
-Auto-planning:
-```json
-{ "type": "autoPlan", "requirement": "Build OAuth2 login with Google and GitHub providers" }
-```
 
 ## Architecture
 
@@ -236,19 +195,22 @@ src/
 ├── agents/          # Custom AI agent registry
 ├── chat/            # Chat session management
 ├── commands/        # VS Code command implementations
-├── core/            # Core modules (planner, memory, context, LLM client, etc.)
+├── completions/     # Inline completion provider
+├── core/            # LLM client, config, memory, planner, skills, etc.
 ├── mcp/             # Model Context Protocol integration
 ├── threads/         # Conversation thread persistence
-├── tools/           # Built-in workspace tools
+├── tools/           # Built-in workspace tools + LSP tools
 ├── ui/              # Webview host, panel, provider
 └── extension.ts     # Entry point
 ```
 
 Data stored in workspace:
+
 ```
 .explicitai/
 ├── agents/          # Agent JSON configs
 ├── threads/         # Conversation snapshots
+├── skills/          # Markdown skill files
 ├── plans.json       # Plans, tasks, sprints, retros
 └── memory.json      # Persistent project memory
 ```

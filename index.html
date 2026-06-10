@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Explicit AI - AI-powered agile development assistant for VS Code. No telemetry, no auto-indexing, you control what the AI sees.">
+  <title>Explicit AI — Agile Development Assistant</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230078d4'%3E%3Cpath d='M12 2a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7zm-1 18h2v2h-2v-2z'/%3E%3C/svg%3E">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0d1117; --bg2: #161b22; --bg3: #1c2333;
+      --text: #e6edf3; --text2: #8b949e;
+      --accent: #0078d4; --accent2: #58a6ff;
+      --border: #30363d; --green: #3fb950; --orange: #d29922;
+      --red: #f85149; --purple: #bc8cff;
+      --radius: 12px; --radius-sm: 8px;
+      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+      --mono: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+    }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--font); background: var(--bg); color: var(--text);
+      line-height: 1.6; -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent2); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { font-family: var(--mono); font-size: 0.9em; background: var(--bg3); padding: 2px 6px; border-radius: 4px; }
+    pre { font-family: var(--mono); background: var(--bg3); padding: 16px; border-radius: var(--radius-sm); overflow-x: auto; border: 1px solid var(--border); line-height: 1.5; font-size: 14px; }
+    pre code { background: none; padding: 0; border-radius: 0; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px; padding: 12px 24px;
+      border-radius: var(--radius-sm); font-size: 15px; font-weight: 600;
+      border: none; cursor: pointer; transition: all 0.15s;
+    }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover { background: #1a8cff; transform: translateY(-1px); }
+    .btn-outline {
+      background: transparent; border: 1.5px solid var(--border); color: var(--text2);
+    }
+    .btn-outline:hover { border-color: var(--text2); color: var(--text); }
+
+    /* Nav */
+    nav {
+      position: sticky; top: 0; z-index: 100;
+      background: rgba(13,17,23,.85); backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    nav .container { display: flex; align-items: center; justify-content: space-between; height: 56px; }
+    nav .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; color: var(--text); }
+    nav .logo svg { width: 24px; height: 24px; }
+    nav .nav-links { display: flex; gap: 24px; align-items: center; }
+    nav .nav-links a { font-size: 14px; color: var(--text2); transition: color 0.15s; }
+    nav .nav-links a:hover { color: var(--text); text-decoration: none; }
+    nav .nav-links .btn { padding: 8px 16px; font-size: 13px; }
+
+    /* Hero */
+    .hero {
+      padding: 100px 0 80px; text-align: center;
+      background: linear-gradient(180deg, var(--bg2) 0%, var(--bg) 100%);
+    }
+    .hero h1 { font-size: 48px; font-weight: 800; letter-spacing: -1px; margin-bottom: 16px; }
+    .hero h1 span { background: linear-gradient(135deg, var(--accent2), var(--purple)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .hero p { font-size: 18px; color: var(--text2); max-width: 640px; margin: 0 auto 32px; line-height: 1.7; }
+    .hero .cta-row { display: flex; justify-content: center; gap: 12px; flex-wrap: wrap; }
+    .hero .badge-row { display: flex; justify-content: center; gap: 8px; margin-bottom: 40px; flex-wrap: wrap; }
+    .hero .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 10px; border-radius: 20px; font-size: 12px; font-weight: 500;
+      background: var(--bg3); border: 1px solid var(--border); color: var(--text2);
+    }
+    .hero .badge.green { border-color: var(--green); color: var(--green); }
+    .hero .badge.purple { border-color: var(--purple); color: var(--purple); }
+
+    /* Sections */
+    section { padding: 72px 0; }
+    section h2 { font-size: 32px; font-weight: 700; margin-bottom: 12px; letter-spacing: -0.5px; }
+    section > .container > p.lead { font-size: 16px; color: var(--text2); max-width: 600px; margin-bottom: 48px; }
+    .section-alt { background: var(--bg2); }
+
+    /* Feature grid */
+    .features { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; }
+    .feature {
+      background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 28px; transition: border-color 0.15s, transform 0.15s;
+    }
+    .feature:hover { border-color: var(--text2); transform: translateY(-2px); }
+    .feature .icon { font-size: 28px; margin-bottom: 12px; }
+    .feature h3 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+    .feature p { font-size: 14px; color: var(--text2); line-height: 1.6; }
+
+    /* Modes */
+    .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+    .mode-card {
+      background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 32px; text-align: center; transition: border-color 0.15s, transform 0.15s;
+    }
+    .mode-card:hover { border-color: var(--text2); transform: translateY(-2px); }
+    .mode-card .icon { font-size: 36px; margin-bottom: 12px; }
+    .mode-card h3 { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+    .mode-card p { font-size: 14px; color: var(--text2); line-height: 1.6; }
+    .mode-card .tag {
+      display: inline-block; margin-top: 12px; padding: 4px 12px;
+      border-radius: 20px; font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .mode-card .tag.chat { background: rgba(0,120,212,.15); color: var(--accent2); }
+    .mode-card .tag.plan { background: rgba(210,153,34,.15); color: var(--orange); }
+    .mode-card .tag.agent { background: rgba(63,185,80,.15); color: var(--green); }
+
+    /* Syntax */
+    .syntax-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+    .syntax-item {
+      display: flex; align-items: center; gap: 12px;
+      padding: 12px 16px; background: var(--bg3); border-radius: var(--radius-sm);
+      border: 1px solid var(--border); font-size: 14px;
+    }
+    .syntax-item .mention { font-family: var(--mono); font-weight: 600; color: var(--accent2); }
+    .syntax-item .desc { color: var(--text2); font-size: 13px; }
+
+    /* Code block */
+    .code-block {
+      background: var(--bg3); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px 24px; margin: 16px 0;
+    }
+    .code-block .label {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
+      color: var(--text2); margin-bottom: 8px; font-weight: 600;
+    }
+
+    /* Commands table */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+    th { font-weight: 600; color: var(--text2); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+    td kbd {
+      font-family: var(--mono); padding: 2px 6px; border-radius: 4px;
+      background: var(--bg3); border: 1px solid var(--border); font-size: 12px;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border); padding: 32px 0;
+      text-align: center; font-size: 13px; color: var(--text2);
+    }
+
+    @media (max-width: 768px) {
+      .hero h1 { font-size: 32px; }
+      .hero p { font-size: 16px; }
+      .modes { grid-template-columns: 1fr; }
+      .features { grid-template-columns: 1fr; }
+      nav .nav-links a:not(.btn) { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Nav -->
+  <nav>
+    <div class="container">
+      <a href="#" class="logo">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#0078d4"><path d="M12 2a7 7 0 0 0-7 7c0 2.4 1.2 4.5 3 5.7V17a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2.3c1.8-1.2 3-3.3 3-5.7a7 7 0 0 0-7-7zm-1 18h2v2h-2v-2z"/></svg>
+        Explicit AI
+      </a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#modes">Modes</a>
+        <a href="#setup">Setup</a>
+        <a href="https://github.com/kelvin-danga/explicit-ai-assistant" class="btn btn-outline">GitHub</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container">
+      <div class="badge-row">
+        <span class="badge green">✓ No telemetry</span>
+        <span class="badge purple">♾ Local-first</span>
+        <span class="badge">VS Code</span>
+        <span class="badge">OpenAI-compatible</span>
+      </div>
+      <h1>Code with <span>explicit</span> AI control</h1>
+      <p>
+        A VS Code extension for AI-driven development where <strong>you</strong> control what the AI sees.
+        No auto-indexing, no hidden magic. Works with LM Studio, Ollama, OpenAI, Groq, and more.
+      </p>
+      <div class="cta-row">
+        <a href="https://marketplace.visualstudio.com/items?itemName=kelvin-danga.explicit-ai-assistant" class="btn btn-primary">Install from Marketplace</a>
+        <a href="https://github.com/kelvin-danga/explicit-ai-assistant" class="btn btn-outline">View on GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Modes -->
+  <section id="modes">
+    <div class="container">
+      <h2>Three modes, one chat</h2>
+      <p class="lead">Switch between modes with <kbd>Tab</kbd> or click the badge. Each mode tailors the AI's behavior to your current workflow.</p>
+      <div class="modes">
+        <div class="mode-card">
+          <div class="icon">💬</div>
+          <h3>Chat</h3>
+          <p>Just chat — no tool execution, no file changes. Quick Q&A, exploration, and brainstorming without side effects.</p>
+          <span class="tag chat">Read-only</span>
+        </div>
+        <div class="mode-card">
+          <div class="icon">📋</div>
+          <h3>Plan</h3>
+          <p>Explores and plans first, then shows the plan for your approval. When you confirm, it executes all changes.</p>
+          <span class="tag plan">Approval required</span>
+        </div>
+        <div class="mode-card">
+          <div class="icon">🤖</div>
+          <h3>Agent</h3>
+          <p>Full auto-execution with tool chaining, undo support, diff preview, and self-healing. Maximum productivity.</p>
+          <span class="tag agent">Auto-execute</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section id="features" class="section-alt">
+    <div class="container">
+      <h2>Everything you need</h2>
+      <p class="lead">Built for real development workflows — from quick questions to full sprint cycles.</p>
+      <div class="features">
+        <div class="feature">
+          <div class="icon">⌨️</div>
+          <h3>Inline Completions</h3>
+          <p>Ghost text autocomplete as you type, powered by your local model. Tab to accept. No cloud dependency.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🖼️</div>
+          <h3>Multi-Modal</h3>
+          <p>Paste screenshots and images into chat. Ask about UI designs, error messages, or diagrams.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🎯</div>
+          <h3>@ and # Syntax</h3>
+          <p>Type <code>@agent</code> to invoke agents, <code>#file</code> to attach context, <code>@skill</code> to load best practices. Autocomplete on both.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">📎</div>
+          <h3>Drag & Drop</h3>
+          <p>Drag files from the VS Code explorer into chat. Automatically inserts <code>#relative/path</code> at cursor and attaches the file.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">📚</div>
+          <h3>Skills System</h3>
+          <p>Load best-practice instructions with <code>@skill react</code> or <code>@skill testing</code>. Create your own as markdown files.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🔧</div>
+          <h3>LSP Integration</h3>
+          <p>The AI can query definitions, references, hover info, diagnostics, code actions, and more — just like VS Code's IntelliSense.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🔄</div>
+          <h3>Self-Healing</h3>
+          <p>After every write, the extension auto-fixes lint and compile errors using VS Code code actions. No manual fix cycles.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">📊</div>
+          <h3>Auto-Compaction</h3>
+          <p>When token utilization reaches 60%, older messages are summarized automatically to prevent hallucination and keep context fresh.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">👤</div>
+          <h3>Custom Agents</h3>
+          <p>Create AI personas with custom system prompts. Switch agents on the fly — the system prompt changes accordingly.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🗂️</div>
+          <h3>Agile Planning</h3>
+          <p>Full sprint workflow: plans, tasks, story points, dependencies, sprints, velocity tracking, and retrospectives.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🧠</div>
+          <h3>Project Memory</h3>
+          <p>Persistent memory across sessions — decisions, preferences, patterns. Keyword-retrieved and auto-injected into prompts.</p>
+        </div>
+        <div class="feature">
+          <div class="icon">🔌</div>
+          <h3>MCP Support</h3>
+          <p>Model Context Protocol integration with filesystem, terminal, and HTTP tools. Every action requires your approval.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Syntax Reference -->
+  <section>
+    <div class="container">
+      <h2>@ syntax reference</h2>
+      <p class="lead">Control context and invoke agents with simple text commands in the chat input.</p>
+      <div class="syntax-grid">
+        <div class="syntax-item"><span class="mention">@agent</span> <span class="desc">Invoke a specific agent</span></div>
+        <div class="syntax-item"><span class="mention">@codebase</span> <span class="desc">Semantic search across codebase</span></div>
+        <div class="syntax-item"><span class="mention">@skill &lt;name&gt;</span> <span class="desc">Load a skill's instructions</span></div>
+        <div class="syntax-item"><span class="mention">@skills</span> <span class="desc">List all available skills</span></div>
+        <div class="syntax-item"><span class="mention">@terminal</span> <span class="desc">Include recent terminal errors</span></div>
+        <div class="syntax-item"><span class="mention">@workspace</span> <span class="desc">Include project file structure</span></div>
+        <div class="syntax-item"><span class="mention">@errors</span> <span class="desc">Include diagnostics</span></div>
+        <div class="syntax-item"><span class="mention">@git</span> <span class="desc">Include uncommitted changes</span></div>
+        <div class="syntax-item"><span class="mention">@selection</span> <span class="desc">Include editor selection</span></div>
+        <div class="syntax-item"><span class="mention">#relative/path</span> <span class="desc">Attach a file for context</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Commands -->
+  <section class="section-alt">
+    <div class="container">
+      <h2>Keyboard shortcuts</h2>
+      <p class="lead">All the commands at your fingertips. Configure them in VS Code keyboard shortcuts.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Command</th><th>Keybinding</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Open Chat</td><td><kbd>Ctrl+Shift+A</kbd></td><td>Open the AI chat</td></tr>
+            <tr><td>Ask Selection</td><td><kbd>Ctrl+Shift+E</kbd></td><td>Ask about selected code</td></tr>
+            <tr><td>Ask (No Context)</td><td><kbd>Ctrl+Shift+M</kbd></td><td>Free-form question</td></tr>
+            <tr><td>Explain Code</td><td><kbd>Ctrl+Shift+H</kbd></td><td>Explain current file</td></tr>
+            <tr><td>Fix Errors</td><td><kbd>Ctrl+Shift+F</kbd></td><td>Fix diagnostics in file</td></tr>
+            <tr><td>Generate Tests</td><td><kbd>Ctrl+Shift+T</kbd></td><td>Generate unit tests</td></tr>
+            <tr><td>New Session</td><td><kbd>Ctrl+Shift+N</kbd></td><td>Save thread and start fresh</td></tr>
+            <tr><td>Stop Generation</td><td><kbd>Ctrl+Shift+X</kbd></td><td>Cancel current response</td></tr>
+            <tr><td>Inline Chat</td><td><kbd>Ctrl+K</kbd></td><td>Edit code inline</td></tr>
+            <tr><td>Auto-Fix</td><td><kbd>Ctrl+Shift+.</kbd></td><td>Auto-fix all errors</td></tr>
+            <tr><td>Retry</td><td><kbd>Ctrl+Shift+R</kbd></td><td>Retry last prompt</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Setup -->
+  <section id="setup">
+    <div class="container">
+      <h2>Get started in 2 minutes</h2>
+      <p class="lead">Works with any OpenAI-compatible API. LM Studio is the recommended local option.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px;">
+        <div class="code-block">
+          <div class="label">Step 1 — Install LM Studio</div>
+          <p style="font-size:14px;color:var(--text2);margin-bottom:12px;">Download from <a href="https://lmstudio.ai/">lmstudio.ai</a>, load a model, and start the local server.</p>
+          <p style="font-size:14px;color:var(--text2);">Default: <code>http://localhost:1234</code></p>
+        </div>
+        <div class="code-block">
+          <div class="label">Step 2 — Install the extension</div>
+          <p style="font-size:14px;color:var(--text2);margin-bottom:12px;">Search "Explicit AI" in VS Code extensions or install from the marketplace.</p>
+          <p style="font-size:14px;color:var(--text2);">Or use any OpenAI-compatible provider: Ollama, OpenAI, Groq, Together, etc.</p>
+        </div>
+        <div class="code-block">
+          <div class="label">Step 3 — Start coding</div>
+          <p style="font-size:14px;color:var(--text2);margin-bottom:12px;">Open the chat with <kbd>Ctrl+Shift+A</kbd> and start typing.</p>
+          <pre><code>@planner Build a REST API for user management
+@reviewer #src/auth/login.ts check this
+How does #src/core/planner.ts work?
+@skill react</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Architecture -->
+  <section class="section-alt">
+    <div class="container">
+      <h2>Architecture</h2>
+      <p class="lead">Clean separation of concerns. Every module has a single responsibility.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;">
+        <div class="code-block"><div class="label">src/</div>
+<pre><code>agents/       # Agent registry
+chat/         # Chat session mgmt
+commands/     # VS Code commands
+completions/  # Inline completions
+core/         # LLM, config, memory,
+              # planner, skills
+mcp/          # MCP integration
+threads/      # Thread persistence
+tools/        # Workspace + LSP tools
+ui/           # Webview & provider
+extension.ts  # Entry point</code></pre>
+        </div>
+        <div class="code-block"><div class="label">.explicitai/</div>
+<pre><code>agents/       # Agent JSON configs
+threads/      # Chat snapshots
+skills/       # Markdown skill files
+plans.json    # Plans & sprints
+memory.json   # Project memory</code></pre>
+        </div>
+        <div class="code-block"><div class="label">Tech stack</div>
+<pre><code>TypeScript 5.3
+VS Code API ^1.80
+LM Studio / OpenAI API
+No external AI deps
+Dark mode native
+No telemetry SDK</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- footer -->
+  <footer>
+    <div class="container">
+      <p>Explicit AI — no telemetry, no hidden magic.</p>
+      <p style="margin-top:4px;">Built by <a href="https://github.com/kelvin-danga">Kelvin Danga</a> &middot; Local use only &middot; MIT license</p>
+    </div>
+  </footer>
+</body>
+</html>

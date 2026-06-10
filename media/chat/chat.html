@@ -44,14 +44,9 @@
 
     <!-- Mode indicator -->
     <div class="mode-badge" id="modeBadge">
-      <span class="mode-icon" id="modeIcon">🎨</span>
-      <span id="modeLabel">Vibe Mode</span>
+      <span class="mode-icon" id="modeIcon">💬</span>
+      <span id="modeLabel">Chat</span>
       <button type="button" class="mode-switch-btn" id="modeSwitchBtn" title="Switch mode">Switch</button>
-    </div>
-
-    <div class="exec-mode-bar" id="execModeBar">
-      <button type="button" class="exec-mode-btn active" id="agenticBtn" title="AI auto-executes all actions (with undo)">⚡ Agentic</button>
-      <button type="button" class="exec-mode-btn" id="supervisedBtn" title="AI asks before writing files">🛡 Supervised</button>
     </div>
 
     <main class="thread" id="thread">
@@ -60,18 +55,23 @@
           <div class="onboarding-icon" id="onboardingIcon">⏳</div>
           <div class="onboarding-text" id="onboardingText">Checking connection...</div>
         </div>
-        <h2>Choose your workflow</h2>
-        <p>Pick a mode that matches how you want to work.</p>
+        <h2>Choose your mode</h2>
+        <p>How do you want the AI to work?</p>
         <div class="mode-cards">
-          <button type="button" class="mode-card" id="vibeMode" data-mode="vibe">
-            <div class="mode-card-icon">🎨</div>
-            <div class="mode-card-title">Vibe</div>
-            <div class="mode-card-desc">Chat first, then build. Explore ideas and iterate as you discover needs.</div>
+          <button type="button" class="mode-card" id="chatMode" data-mode="chat">
+            <div class="mode-card-icon">💬</div>
+            <div class="mode-card-title">Chat</div>
+            <div class="mode-card-desc">Just chat — no tool execution, no file changes. Quick Q&A and exploration.</div>
           </button>
-          <button type="button" class="mode-card" id="agileMode" data-mode="agile">
-            <div class="mode-card-icon">🔄</div>
-            <div class="mode-card-title">Agile</div>
-            <div class="mode-card-desc">Plan enough to start, then build, test, and improve continuously in small cycles.</div>
+          <button type="button" class="mode-card" id="planMode" data-mode="plan">
+            <div class="mode-card-icon">📋</div>
+            <div class="mode-card-title">Plan</div>
+            <div class="mode-card-desc">Plans first, shows the plan for your approval, then applies all changes.</div>
+          </button>
+          <button type="button" class="mode-card" id="agentMode" data-mode="agent">
+            <div class="mode-card-icon">🤖</div>
+            <div class="mode-card-title">Agent</div>
+            <div class="mode-card-desc">Full agentic auto-execution with tool chaining, undo support, and self-healing.</div>
           </button>
         </div>
         <div class="onboarding-hint">
@@ -164,6 +164,10 @@
         <button type="button" class="chip-btn" id="exportBtn" title="Export conversation">💾 Export</button>
       </div>
       <div class="composer" id="composer">
+        <div class="composer-mode-badge" id="composerModeBadge" title="Tab to switch mode">
+          <span class="composer-mode-icon" id="composerModeIcon">💬</span>
+          <span class="composer-mode-label" id="composerModeLabel">Chat</span>
+        </div>
         <textarea id="promptInput" class="composer-input" rows="1" placeholder="Ask anything… @agent for agents, #file to attach files"></textarea>
         <div class="composer-buttons">
           <button type="button" class="icon-btn stop hidden" id="stopBtn" title="Stop">■</button>
@@ -171,7 +175,7 @@
           <button type="button" class="send-btn" id="sendBtn" title="Send">↑</button>
         </div>
       </div>
-      <p class="composer-hint"><kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> newline · English responses enforced</p>
+      <p class="composer-hint"><kbd>Enter</kbd> send · <kbd>Shift+Enter</kbd> newline · <kbd>Tab</kbd> switch mode · English responses enforced</p>
     </footer>
   </div>
   <!-- SCRIPT -->

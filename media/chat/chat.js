@@ -1,6 +1,6 @@
 (function () {
   const vscode = acquireVsCodeApi();
-  const state = { pending: null, files: [], settings: {}, streamingId: null, mode: null, activeAgent: null, activeFile: null, mcpServers: [], agents: [] };
+  const state = { pending: null, files: [], settings: {}, streamingId: null, mode: null, activeAgent: null, activeFile: null, mcpServers: [], agents: [], skills: [], images: [], droppedFilePaths: [] };
 
   const $ = (id) => document.getElementById(id);
   const thread = $("thread");
@@ -21,19 +21,21 @@
   function escapeHtml(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
   function highlightCode(code) {
-    var h = escapeHtml(code);
-    [[/\b(const|let|var|function|return|if|else|for|while|class|import|export|from|async|await)\b/g, "hljs-keyword"],
-     [/"[^"]*"|'[^']*'|`[^`]*`/g, "hljs-string"],
-     [/\/\/.*|\/\*[\s\S]*?\*\//g, "hljs-comment"],
-     [/\b\d+\.?\d*\b/g, "hljs-number"]
-    ].forEach(function(r) { h = h.replace(r[0], function(m) { return '<span class="' + r[1] + '">' + m + "</span>"; }); });
+    // code is already HTML-escaped at this point
+    var h = code;
+    try {
+      [[/\b(const|let|var|function|return|if|else|for|while|class|import|export|from|async|await|try|catch|throw|new|this|typeof|void|null|true|false|using|namespace|public|private|protected|static|override|virtual|abstract|interface|enum|struct|readonly|yield|switch|case|default|break|continue)\b/g, "hljs-keyword"],
+       [/\b\d+\.?\d*\b/g, "hljs-number"],
+       [/\/\/.*$/gm, "hljs-comment"]
+      ].forEach(function(r) { h = h.replace(r[0], function(m) { return '<span class="' + r[1] + '">' + m + "</span>"; }); });
+    } catch(e) { /* highlighting failed, return plain */ }
     return h;
   }
 
   function formatMarkdown(text) {
     var blocks = [];
     var html = escapeHtml(text);
-    html = html.replace(/```(\w*)\n?([\s\S]*?)```/g, function(_, lang, code) {
+    html = html.replace(/```(\w*)\s*\n?([\s\S]*?)```/g, function(_, lang, code) {
       var i = blocks.length;
       var codeClean = code.replace(/\n$/, "");
       var inner = highlightCode(codeClean);
@@ -78,29 +80,101 @@
     document.querySelectorAll(".mode-card").forEach(function(c) { c.classList.toggle("active", c.getAttribute("data-mode") === mode); });
     if (modeBadge) {
       modeBadge.classList.remove("hidden");
-      modeIcon.textContent = mode === "vibe" ? "🎨" : "🔄";
-      modeLabel.textContent = mode === "vibe" ? "Vibe Mode" : "Agile Mode";
+      var modeMeta = { chat: { icon: "💬", label: "Chat" }, plan: { icon: "📋", label: "Plan" }, agent: { icon: "🤖", label: "Agent" } };
+      var meta = modeMeta[mode] || modeMeta.chat;
+      modeIcon.textContent = meta.icon;
+      modeLabel.textContent = meta.label;
     }
+    updateComposerModeBadge(mode);
     hideWelcome();
     vscode.postMessage({ type: "setMode", mode: mode });
   }
-  document.querySelectorAll(".mode-card").forEach(function(card) { card.addEventListener("click", function() { setMode(card.getAttribute("data-mode")); }); });
-  if ($("modeSwitchBtn")) $("modeSwitchBtn").addEventListener("click", function() { setMode(state.mode === "vibe" ? "agile" : "vibe"); });
 
-  // --- Execution mode toggle (Agentic / Supervised) ---
-  var execMode = "agentic"; // default
-  if ($("agenticBtn")) $("agenticBtn").addEventListener("click", function() {
-    execMode = "agentic";
-    $("agenticBtn").classList.add("active");
-    $("supervisedBtn").classList.remove("active");
-    vscode.postMessage({ type: "setExecMode", mode: "agentic" });
+  // Mode card clicks
+  document.querySelectorAll(".mode-card").forEach(function(card) { card.addEventListener("click", function() { setMode(card.getAttribute("data-mode")); }); });
+  if ($("modeSwitchBtn")) $("modeSwitchBtn").addEventListener("click", function() {
+    cycleMode(1);
   });
-  if ($("supervisedBtn")) $("supervisedBtn").addEventListener("click", function() {
-    execMode = "supervised";
-    $("supervisedBtn").classList.add("active");
-    $("agenticBtn").classList.remove("active");
-    vscode.postMessage({ type: "setExecMode", mode: "supervised" });
-  });
+
+  function cycleMode(dir) {
+    var order = ["chat", "plan", "agent"];
+    var idx = order.indexOf(state.mode);
+    if (idx < 0) idx = 0;
+    setMode(order[(idx + dir + 3) % 3]);
+  }
+
+  function updateComposerModeBadge(mode) {
+    var badge = $("composerModeBadge");
+    var icon = $("composerModeIcon");
+    var label = $("composerModeLabel");
+    if (!badge) return;
+    var modeMeta = { chat: { icon: "💬", label: "Chat" }, plan: { icon: "📋", label: "Plan" }, agent: { icon: "🤖", label: "Agent" } };
+    var meta = modeMeta[mode] || modeMeta.chat;
+    icon.textContent = meta.icon;
+    label.textContent = meta.label;
+  }
+
+  // Click on composer mode badge cycles modes
+  if ($("composerModeBadge")) $("composerModeBadge").addEventListener("click", function() { cycleMode(1); });
+
+  // --- Drag & Drop: insert #file mentions in textarea ---
+  function insertFileMention(path) {
+    var val = promptInput.value;
+    var cursor = promptInput.selectionStart || val.length;
+    var before = val.substring(0, cursor);
+    var after = val.substring(cursor);
+    var insert = (before.length > 0 && before[before.length - 1] !== " " ? " " : "") + "#" + path + " ";
+    promptInput.value = before + insert + after;
+    promptInput.selectionStart = promptInput.selectionEnd = cursor + insert.length;
+    promptInput.focus();
+    autoResize();
+  }
+
+  function handleDrop(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var resource = e.dataTransfer && e.dataTransfer.getData("application/vnd.code.workspace-resource");
+    var uriList = e.dataTransfer && e.dataTransfer.getData("text/uri-list");
+    var plainText = e.dataTransfer && e.dataTransfer.getData("text/plain");
+    var files = e.dataTransfer && e.dataTransfer.files;
+
+    // 1. VS Code workspace resource (most reliable, JSON array of URIs)
+    if (resource) {
+      try {
+        var paths = JSON.parse(resource);
+        if (paths && paths.length) {
+          vscode.postMessage({ type: "dropPaths", paths: paths });
+          return;
+        }
+      } catch {}
+    }
+
+    // 2. text/uri-list (file:// URIs — used by OS drag and older VS Code)
+    if (uriList) {
+      var uris = uriList.split("\n").filter(function(u) { return u.trim().startsWith("file://"); }).map(function(u) { return u.trim(); });
+      if (uris.length) {
+        vscode.postMessage({ type: "dropPaths", paths: uris });
+        return;
+      }
+    }
+
+    // 3. text/plain (raw file path — fallback)
+    if (plainText && plainText.trim()) {
+      var trimmed = plainText.trim();
+      // Might be a path
+      vscode.postMessage({ type: "dropPaths", paths: [trimmed] });
+      return;
+    }
+
+    // 4. File API (web files, no paths — just attach)
+    if (files && files.length > 0) {
+      vscode.postMessage({ type: "attachFiles" });
+    }
+  }
+
+  // Document-level listeners to catch ALL drops
+  document.addEventListener("dragover", function(e) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+  document.addEventListener("drop", handleDrop);
 
   // --- Threads ---
   if ($("threadsBtn")) $("threadsBtn").addEventListener("click", function() {
@@ -294,11 +368,65 @@
 
   function autoResize() { promptInput.style.height = "auto"; promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + "px"; }
 
+  // --- Image paste handling ---
+  function renderImagePreviews() {
+    var container = $("imagePreviews");
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "imagePreviews";
+      container.className = "image-previews";
+      var composerEl = $("composer");
+      if (composerEl) composerEl.parentNode.insertBefore(container, composerEl);
+    }
+    container.innerHTML = "";
+    (state.images || []).forEach(function(img, i) {
+      var thumb = document.createElement("div");
+      thumb.className = "image-preview";
+      var url = img;
+      thumb.innerHTML = '<img src="' + url + '" alt="Image ' + (i + 1) + '" />' +
+        '<button type="button" class="image-remove" data-idx="' + i + '">✕</button>';
+      thumb.querySelector(".image-remove").addEventListener("click", function() {
+        state.images.splice(i, 1);
+        renderImagePreviews();
+      });
+      container.appendChild(thumb);
+    });
+    container.style.display = (state.images || []).length > 0 ? "flex" : "none";
+  }
+  function clearImagePreviews() { var c = $("imagePreviews"); if (c) { c.innerHTML = ""; c.style.display = "none"; } }
+
+  promptInput.addEventListener("paste", function(e) {
+    var items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].type.indexOf("image") === 0) {
+        e.preventDefault();
+        var file = items[i].getAsFile();
+        if (!file) continue;
+        var reader = new FileReader();
+        reader.onload = function(evt) {
+          if (!state.images) state.images = [];
+          state.images.push(evt.target.result);
+          renderImagePreviews();
+        };
+        reader.readAsDataURL(file);
+        break;
+      }
+    }
+  });
+
   function send() {
-    var prompt = promptInput.value.trim(); if (!prompt) return;
-    if (!state.mode) setMode("vibe");
-    vscode.postMessage({ type: "send", prompt: prompt, context: "", skipPreview: true });
-    promptInput.value = ""; autoResize();
+    var prompt = promptInput.value.trim();
+    var images = state.images || [];
+    if (!prompt && images.length === 0) return;
+    if (!state.mode) setMode("chat");
+    var msg = { type: "send", prompt: prompt, context: "", skipPreview: true };
+    if (images.length > 0) msg.images = images;
+    vscode.postMessage(msg);
+    promptInput.value = "";
+    state.images = [];
+    clearImagePreviews();
+    autoResize();
     // Hide autocomplete if open
     hideAutocomplete();
   }
@@ -328,7 +456,7 @@
     autocompleteIdx = -1;
     if (!items.length) { el.style.display = "none"; return; }
     el.innerHTML = items.map(function(item, i) {
-      var icon = type === "agent" ? "🤖" : "📄";
+      var icon = item.isSkill ? "📘" : type === "agent" ? "🤖" : "📄";
       var label, desc, id;
       if (typeof item === "string") {
         label = item;
@@ -387,19 +515,29 @@
 
     if (atMatch !== null) {
       autocompletePrefix = (atMatch[1] || "").toLowerCase();
-      // Show all agents + context mentions when just "@" is typed, or filter by prefix
+      // Show all agents + context mentions + skills when just "@" is typed, or filter by prefix
       var allAgents = state.agents || [];
       // Add context mentions as special items
       var contextMentions = [
+        { id: "codebase", name: "codebase", description: "Semantic search across entire codebase (embeddings)" },
+        { id: "skill", name: "skill", description: "Load a skill (e.g. @skill react, @skill testing)" },
+        { id: "skills", name: "skills", description: "List all available skills" },
         { id: "terminal", name: "terminal", description: "Include recent terminal errors" },
-        { id: "workspace", name: "workspace", description: "Include project file structure" }
+        { id: "workspace", name: "workspace", description: "Include project file structure" },
+        { id: "errors", name: "errors", description: "Include current file's diagnostics" },
+        { id: "git", name: "git", description: "Include uncommitted changes" },
+        { id: "selection", name: "selection", description: "Include current editor selection" }
       ];
-      var allItems = contextMentions.concat(allAgents);
+      // Map skills to autocomplete items
+      var skillItems = (state.skills || []).map(function(s) {
+        return { id: s.id, name: s.name, description: "skill: " + (s.description || ""), isSkill: true };
+      });
+      var allItems = contextMentions.concat(allAgents).concat(skillItems);
       var filtered = allItems.filter(function(a) {
         if (!autocompletePrefix) return true;
         return a.id.toLowerCase().indexOf(autocompletePrefix) >= 0 ||
                a.name.toLowerCase().indexOf(autocompletePrefix) >= 0;
-      }).slice(0, 10);
+      }).slice(0, 12);
       if (filtered.length > 0) {
         showAutocomplete(filtered, "agent");
       } else {
@@ -428,6 +566,8 @@
       }
       if (e.key === "Escape") { e.preventDefault(); hideAutocomplete(); return; }
     }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); cycleMode(1); return; }
+    if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); cycleMode(-1); return; }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
   });
 
@@ -816,9 +956,12 @@
         if (modelCategory) modelCategory.value = msg.modelCategory || "chat";
         renderChips(msg.files);
         if (msg.mode) { state.mode = msg.mode; document.querySelectorAll(".mode-card").forEach(function(c) { c.classList.toggle("active", c.getAttribute("data-mode") === msg.mode); });
-          if (modeBadge) { modeBadge.classList.remove("hidden"); modeIcon.textContent = msg.mode === "vibe" ? "🎨" : "🔄"; modeLabel.textContent = msg.mode === "vibe" ? "Vibe Mode" : "Agile Mode"; }
+          if (modeBadge) { modeBadge.classList.remove("hidden"); var modeMeta = { chat: { icon: "💬", label: "Chat" }, plan: { icon: "📋", label: "Plan" }, agent: { icon: "🤖", label: "Agent" } }; var meta = modeMeta[msg.mode] || modeMeta.chat; modeIcon.textContent = meta.icon; modeLabel.textContent = meta.label; }
+          updateComposerModeBadge(msg.mode);
         } else if (modeBadge) { modeBadge.classList.add("hidden"); }
         if (msg.messages && msg.messages.length) { hideWelcome(); msg.messages.forEach(function(m) { appendMessage(m.role, m.content, { id: m.id, timestamp: m.timestamp, model: m.model }); }); }
+        // Pre-fetch skills for @skill autocomplete
+        vscode.postMessage({ type: "getSkills" });
         break;
       case "models": case "modelChanged":
         fillModels(msg.models || [], msg.selectedModel);
@@ -827,12 +970,14 @@
       case "activeFile": updateActiveFile(msg.name); break;
       case "threads": renderThreads(msg.threads, msg.activeId); break;
       case "agents": state.agents = msg.agents || []; renderAgents(msg.agents); break;
+case "skillsList": state.skills = msg.skills || []; break;
       case "mcpServers": renderMcpServers(msg.servers); break;
       case "threadRestored":
         thread.querySelectorAll(".message").forEach(function(el) { el.remove(); });
         if (msg.messages && msg.messages.length) { hideWelcome(); msg.messages.forEach(function(m) { appendMessage(m.role, m.content, { id: m.id, timestamp: m.timestamp, model: m.model }); }); }
         else { showWelcome(); }
-        if (msg.mode) { state.mode = msg.mode; if (modeBadge) { modeBadge.classList.remove("hidden"); modeIcon.textContent = msg.mode === "vibe" ? "🎨" : "🔄"; modeLabel.textContent = msg.mode === "vibe" ? "Vibe Mode" : "Agile Mode"; } }
+        if (msg.mode) { state.mode = msg.mode; if (modeBadge) { modeBadge.classList.remove("hidden"); var modeMeta = { chat: { icon: "💬", label: "Chat" }, plan: { icon: "📋", label: "Plan" }, agent: { icon: "🤖", label: "Agent" } }; var meta = modeMeta[msg.mode] || modeMeta.chat; modeIcon.textContent = meta.icon; modeLabel.textContent = meta.label; }
+          updateComposerModeBadge(msg.mode); }
         break;
       case "mcpSettingsUpdated": state.settings = Object.assign(state.settings, msg.settings); break;
       case "undone":
@@ -884,7 +1029,20 @@
       case "streamStats": updateStreamStats(msg); break;
       case "streamDelta": var elD = getStreamingBubble(msg.id); if (elD) { if (elD.querySelector(".typing-dots")) elD.innerHTML = ""; elD.innerHTML = formatMarkdown((elD.dataset.raw || "") + msg.chunk); elD.dataset.raw = (elD.dataset.raw || "") + msg.chunk; } scrollBottom(); break;
       case "streamEnd": var elE = getStreamingBubble(msg.id); if (elE) { elE.innerHTML = formatMarkdown(msg.message.content); delete elE.dataset.raw; } removeStreamStats(msg.id); state.streamingId = null; setBusy(false); if (regenBtn) regenBtn.classList.remove("hidden"); break;
-      case "error": var elErr = getStreamingBubble(msg.id); if (elErr) elErr.closest(".message").remove(); appendMessage("error", msg.text, { id: msg.id }); setBusy(false); break;
+      case "error":
+        var elErr = getStreamingBubble(msg.id); if (elErr) elErr.closest(".message").remove();
+        appendMessage("error", msg.text, { id: msg.id });
+        // Add retry button
+        var retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn primary";
+        retryBtn.style.cssText = "font-size:11px;padding:4px 12px;margin:4px 0 8px 36px;";
+        retryBtn.textContent = "↻ Retry";
+        retryBtn.addEventListener("click", function() { vscode.postMessage({ type: "regenerate" }); retryBtn.remove(); });
+        thread.appendChild(retryBtn);
+        scrollBottom();
+        setBusy(false);
+        break;
       case "stopped":
         // Add stopped indicator to the last streaming message
         if (state.streamingId) {
@@ -918,7 +1076,8 @@
         var compactNote = document.createElement("div");
         compactNote.className = "stopped-indicator";
         var freedText = msg.freedTokens ? " (~" + msg.freedTokens + " tokens freed)" : "";
-        compactNote.textContent = "📦 " + msg.droppedCount + " older messages compacted" + freedText;
+        var autoLabel = msg.auto ? " [auto]" : "";
+        compactNote.textContent = "📦 " + msg.droppedCount + " older messages compacted" + freedText + autoLabel;
         thread.appendChild(compactNote);
         scrollBottom();
         break;
@@ -958,6 +1117,15 @@
           }
         }
         break;
+      case "fileDropResolved":
+        if (msg.paths && msg.paths.length) {
+          msg.paths.forEach(function(p) { insertFileMention(p); });
+          promptInput.focus();
+          autoResize();
+          // Show brief notification
+          state.droppedFilePaths = (state.droppedFilePaths || []).concat(msg.paths);
+        }
+        break;
       case "agentInvoked":
         // Show a brief indicator that an agent was activated
         var agentNote = document.createElement("div");
@@ -995,9 +1163,47 @@
         if (modeBadge) modeBadge.classList.add("hidden"); state.mode = null;
         document.querySelectorAll(".mode-card").forEach(function(c) { c.classList.remove("active"); });
         renderChips([]); setBusy(false); break;
+      case "composerPlan":
+        showComposerPlan(msg.plan);
+        break;
+      case "composerDenied":
+        appendMessage("system", "Composer plan cancelled.", {});
+        break;
       default: if (msg.files) renderChips(msg.files);
     }
   });
+
+  function showComposerPlan(plan) {
+    if (!plan || plan.length === 0) return;
+    var html = '<div class="composer-plan" style="margin:8px 0;padding:10px;border:1px solid var(--vscode-panel-border,#444);border-radius:8px;background:var(--vscode-editor-background,#1e1e1e);">';
+    html += '<div style="font-weight:bold;margin-bottom:8px;font-size:12px;">📋 Composer Plan (' + plan.length + ' change' + (plan.length > 1 ? "s" : "") + ')</div>';
+    plan.forEach(function(item) {
+      var filePath = item.args && item.args.path ? item.args.path : "?";
+      var icon = item.tool === "writeFile" ? "📄" : item.tool === "editFile" ? "✏️" : item.tool === "insertAt" ? "➕" : "🔧";
+      html += '<div style="display:flex;align-items:center;gap:6px;padding:4px 6px;font-size:11px;">';
+      html += '<span>' + icon + '</span>';
+      html += '<code style="color:var(--vscode-textLink-foreground,#3794ff);">' + escapeHtml(filePath) + '</code>';
+      html += '<span style="opacity:0.6;">— ' + item.tool + '</span>';
+      html += '</div>';
+    });
+    html += '<div style="display:flex;gap:8px;margin-top:8px;">';
+    html += '<button type="button" class="btn primary" style="flex:1;font-size:11px;padding:6px;" onclick="applyComposer()">✓ Apply All</button>';
+    html += '<button type="button" class="btn" style="flex:1;font-size:11px;padding:6px;" onclick="denyComposer()">✕ Cancel</button>';
+    html += '</div></div>';
+    var wrapper = document.createElement("div");
+    wrapper.className = "message system";
+    wrapper.innerHTML = html;
+    thread.appendChild(wrapper);
+    scrollBottom();
+  }
+
+  function applyComposer() {
+    vscode.postMessage({ type: "executeComposer" });
+  }
+
+  function denyComposer() {
+    vscode.postMessage({ type: "denyComposer" });
+  }
 
   autoResize();
   vscode.postMessage({ type: "ready" });

@@ -38,7 +38,7 @@ Be concise but thorough. If it's complex, break it into sections.`;
 
   if (ChatHost.current) {
     const context = `\`\`\`${getLanguageId(editor.document)}\n// ${fileName}\n${text}\n\`\`\``;
-    void ChatHost.current.session.send(prompt, context, true);
+    void ChatHost.current.session.send(prompt, context, undefined, true);
   }
 }
 

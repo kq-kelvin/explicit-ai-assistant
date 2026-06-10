@@ -25,6 +25,9 @@ export interface ExplicitAIConfig {
   mcpFilesystem: boolean;
   mcpTerminal: boolean;
   mcpHttp: boolean;
+  selfHealing: boolean;
+  proactiveScanning: boolean;
+  allowImages: boolean;
 }
 
 export function getConfig(): ExplicitAIConfig {
@@ -54,7 +57,10 @@ export function getConfig(): ExplicitAIConfig {
     mcpEnabled: cfg.get<boolean>("mcpEnabled", false),
     mcpFilesystem: cfg.get<boolean>("mcpFilesystem", false),
     mcpTerminal: cfg.get<boolean>("mcpTerminal", false),
-    mcpHttp: cfg.get<boolean>("mcpHttp", false)
+    mcpHttp: cfg.get<boolean>("mcpHttp", false),
+    selfHealing: cfg.get<boolean>("selfHealing", true),
+    proactiveScanning: cfg.get<boolean>("proactiveScanning", true),
+    allowImages: cfg.get<boolean>("allowImages", true)
   };
 }
 

@@ -27,7 +27,7 @@ export async function sendFile(): Promise<void> {
     async () => {
       try {
         const attached = await readFileFromPath(files[0].fsPath);
-        const built = ContextBuilder.build({
+        const built = await ContextBuilder.build({
           userPrompt: prompt,
           files: [attached]
         });

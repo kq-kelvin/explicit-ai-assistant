@@ -1,5 +1,5 @@
 import { AttachedFile, formatFilesForContext } from "./fileAttachments";
-import { ChatMessage } from "./llmClient";
+import { ChatMessage, getContentText } from "./llmClient";
 import { buildSystemPrompt, buildSystemPromptWithMcpServers } from "./promptGuard";
 import { getStackContext } from "./stackDetector";
 import { projectMemory } from "./memory";
@@ -31,8 +31,8 @@ export interface PayloadPreview {
 }
 
 export class ContextBuilder {
-  static build(input: BuildPayloadInput): BuiltPayload {
-    const systemPrompt = buildSystemPrompt(input.agentPrompt ?? undefined);
+  static async build(input: BuildPayloadInput): Promise<BuiltPayload> {
+    const systemPrompt = await buildSystemPrompt(input.agentPrompt ?? undefined);
     return ContextBuilder.buildFromParts(input, systemPrompt);
   }
 
@@ -124,7 +124,7 @@ export class ContextBuilder {
     return {
       messages,
       displayPayload: {
-        systemPrompt: messages[0].content,
+        systemPrompt: getContentText(messages[0].content),
         userPrompt: input.userPrompt.trim(),
         pastedContext: pasted,
         attachedFiles: files.map((f) => ({
@@ -133,7 +133,7 @@ export class ContextBuilder {
           size: f.content.length
         })),
         mcpOutputs,
-        finalUserMessage: messages[messages.length - 1].content,
+        finalUserMessage: getContentText(messages[messages.length - 1].content),
         messageCount: messages.length
       }
     };

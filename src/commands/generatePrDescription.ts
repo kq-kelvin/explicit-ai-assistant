@@ -70,6 +70,6 @@ Format the output as markdown ready to paste into a PR.`;
     const truncatedDiff = diff.length > 8000
       ? diff.substring(0, 8000) + "\n\n... (diff truncated, " + diff.length + " chars total)"
       : diff;
-    void ChatHost.current.session.send(prompt, truncatedDiff, true);
+    void ChatHost.current.session.send(prompt, truncatedDiff, undefined, true);
   }
 }
